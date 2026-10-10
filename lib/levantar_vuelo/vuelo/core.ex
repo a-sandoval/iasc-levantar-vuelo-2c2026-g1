@@ -11,31 +11,38 @@ defmodule LevantarVuelo.Vuelo.Core do
   - Máquina de estados finita: :activo -> :agotado | :expirado.
   """
 
-  @tipos [:ventana, :pasillo, :medio]
+  @tipos [:ventana, :pasillo, :entre_asientos]
 
-  @enforce_keys [:id, :origen, :destino]
+  @enforce_keys [:id, :origen, :destino, :tipo_avion, :fecha_hora, :tiempo_oferta_ms]
   defstruct [
     :id,
     :origen,
     :destino,
-    disponibles: %{ventana: 0, pasillo: 0, medio: 0},
+    :tipo_avion,
+    :fecha_hora,
+    :tiempo_oferta_ms,
+    disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0},
     estado: :activo,
     compras: %{},
     idempotencias: %{}
   ]
 
-  @type tipo_asiento :: :ventana | :pasillo | :medio
+  @type tipo_asiento :: :ventana | :pasillo | :entre_asientos
   @type estado_vuelo :: :activo | :agotado | :expirado
 
   @doc """
   Construye una instancia pura de Vuelo.Core.
-  Asume que `attrs` contiene `:id`, `:origen`, `:destino` y opcionalmente `:asientos`.
+  Asume que `attrs` contiene `:id`, `:origen`, `:destino`, `:tipo_avion`, `:fecha_hora`, `:tiempo_oferta_ms` y opcionalmente `:asientos`.
   Cero generación de IDs aleatorios: el ID debe ser provisto por el llamador.
   """
   def new(attrs) do
     id = to_string(attrs[:id] || attrs["id"] || raise(ArgumentError, "Se requiere :id para construir Vuelo.Core"))
     origen = to_string(attrs[:origen] || attrs["origen"])
     destino = to_string(attrs[:destino] || attrs["destino"])
+    tipo_avion = to_string(attrs[:tipo_avion] || attrs["tipo_avion"])
+    fecha_hora = to_string(attrs[:fecha_hora] || attrs["fecha_hora"])
+    tiempo_oferta_ms = attrs[:tiempo_oferta_ms] || attrs["tiempo_oferta_ms"]
+
     asientos_raw = attrs[:asientos] || attrs["asientos"] || %{}
 
     disponibles =
@@ -55,6 +62,9 @@ defmodule LevantarVuelo.Vuelo.Core do
       id: id,
       origen: origen,
       destino: destino,
+      tipo_avion: tipo_avion,
+      fecha_hora: fecha_hora,
+      tiempo_oferta_ms: tiempo_oferta_ms,
       disponibles: disponibles,
       estado: estado,
       compras: %{},
@@ -165,7 +175,7 @@ defmodule LevantarVuelo.Vuelo.Core do
     case String.downcase(tipo) do
       "ventana" -> :ventana
       "pasillo" -> :pasillo
-      "medio" -> :medio
+      "entre_asientos" -> :entre_asientos
       _ -> :desconocido
     end
   end

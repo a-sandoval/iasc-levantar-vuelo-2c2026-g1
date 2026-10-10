@@ -29,7 +29,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"usuario_id\": \"postman_user\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\"\n}",
+          "raw": "{\n  \"usuario_id\": \"postman_user\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"fecha_inicio\": \"2026-11-01\",\n  \"fecha_fin\": \"2026-11-30\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -81,7 +81,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"id\": \"{{vuelo_id}}\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"id\": \"{{vuelo_id}}\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"

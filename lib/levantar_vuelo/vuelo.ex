@@ -37,8 +37,17 @@ defmodule LevantarVuelo.Vuelo do
   def publicar(params) when is_map(params) do
     origen = params["origen"] || params[:origen]
     destino = params["destino"] || params[:destino]
+    tipo_avion = params["tipo_avion"] || params[:tipo_avion]
+    fecha_hora = params["fecha_hora"] || params[:fecha_hora]
+    asientos = params["asientos"] || params[:asientos]
+    tiempo_oferta_ms = params["tiempo_oferta_ms"] || params[:tiempo_oferta_ms]
 
-    if is_binary(origen) and is_binary(destino) do
+    if is_binary(origen) and origen != "" and
+         is_binary(destino) and destino != "" and
+         is_binary(tipo_avion) and tipo_avion != "" and
+         is_binary(fecha_hora) and fecha_hora != "" and
+         is_map(asientos) and
+         is_integer(tiempo_oferta_ms) and tiempo_oferta_ms > 0 do
       id =
         case params["id"] || params[:id] do
           val when is_binary(val) and val != "" -> val
@@ -152,12 +161,27 @@ defmodule LevantarVuelo.Vuelo do
   end
 
   @doc """
-  Crea una alerta de ruta para un usuario en el repositorio Suscripciones (G-Set).
+  Crea una alerta de ruta y rango de fechas [fecha_inicio, fecha_fin] para un usuario en Suscripciones.
   """
-  def crear_alerta(usuario_id, origen, destino) do
-    if usuario_id && origen && destino do
-      Suscripciones.guardar(usuario_id, origen, destino)
-      {:ok, %{usuario_id: to_string(usuario_id), ruta: %{origen: origen, destino: destino}}}
+  def crear_alerta(usuario_id, origen, destino, fecha_inicio, fecha_fin) do
+    valido? =
+      is_binary(usuario_id) and usuario_id != "" and
+        is_binary(origen) and origen != "" and
+        is_binary(destino) and destino != "" and
+        is_binary(fecha_inicio) and fecha_inicio != "" and
+        is_binary(fecha_fin) and fecha_fin != "" and
+        fecha_inicio <= fecha_fin
+
+    if valido? do
+      Suscripciones.guardar(usuario_id, origen, destino, fecha_inicio, fecha_fin)
+
+      {:ok,
+       %{
+         usuario_id: to_string(usuario_id),
+         ruta: %{origen: origen, destino: destino},
+         fecha_inicio: fecha_inicio,
+         fecha_fin: fecha_fin
+       }}
     else
       {:error, :parametros_invalidos}
     end

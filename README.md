@@ -11,7 +11,7 @@
 Sistema concurrente y distribuido de reserva y compra de pasajes en ofertas de alta concurrencia y tiempo limitado. El sistema aplica una separación física de responsabilidades para satisfacer el teorema CAP según el tipo de dato:
 
 * **Hot Path Transaccional (CP):**
-  * **Inventario estrictamente decreciente y atómico:** Las compras descuentan cupos en firme (`:ventana`, `:pasillo`, `:medio`). No existen reservas pendientes ni sobreventas (*zero overbooking*).
+  * **Inventario estrictamente decreciente y atómico:** Las compras descuentan cupos en firme (`:ventana`, `:pasillo`, `:entre_asientos`). No existen reservas pendientes ni sobreventas (*zero overbooking*).
   * **Functional Core determinista (`LevantarVuelo.Vuelo.Core`):** Máquina de estados pura sin efectos colaterales (timestamps e IDs inyectados desde la frontera), lista para replicación por log de consenso (Raft / `:ra` en Fase 3).
   * **Idempotencia transaccional:** Tolera reintentos de red sin cobros duplicados mediante `idempotency_key`.
   * **Imperative Shell (`LevantarVuelo.Vuelo`):** Actor GenServer que serializa compras en su mailbox, programa temporizadores monotónicos de expiración (`Process.send_after/3`) y publica su ubicación transparente en el grupo `:pg` (`:vuelos_activos` y `{:vuelo, id}`).
@@ -80,9 +80,9 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 
 | Método | Endpoint | Descripción | Parámetros / Body | Códigos HTTP |
 | :--- | :--- | :--- | :--- | :--- |
-| `POST` | `/alertas` | Registra interés de un usuario en una ruta aérea (G-Set) | JSON: `usuario_id`, `origen`, `destino` | `201 Created`, `400 Bad Request` |
+| `POST` | `/alertas` | Registra interés de un usuario en una ruta y rango de fechas | JSON: `usuario_id`, `origen`, `destino`, `fecha_inicio`, `fecha_fin` | `201 Created`, `400 Bad Request` |
 | `GET` | `/alertas` | Consulta todas las rutas suscritas por un usuario | Query param: `?usuario_id=...` | `200 OK`, `400 Bad Request` |
-| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON: `id` *(opc)*, `origen`, `destino`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `400 Bad Request` |
+| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `400 Bad Request` |
 | `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Ninguno | `200 OK` |
 | `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
 | `POST` | `/reservas` | Compra atómica con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento`, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found` |
@@ -94,15 +94,17 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 
 Con el servidor corriendo localmente (`mix run --no-halt` o `iex -S mix`), podés probar todos los flujos de negocio contra `http://localhost:4000`:
 
-### 1. Registrar una alerta de ruta (`POST /alertas`)
-Registra el interés del usuario `pedro` en vuelos desde Buenos Aires (`EZE`) hacia Madrid (`MAD`):
+### 1. Registrar una alerta de ruta y rango de fechas (`POST /alertas`)
+Registra el interés del usuario `pedro` en vuelos desde Buenos Aires (`EZE`) hacia Madrid (`MAD`) para el mes de noviembre de 2026:
 ```bash
 curl -X POST http://localhost:4000/alertas \
   -H "Content-Type: application/json" \
   -d '{
     "usuario_id": "pedro",
     "origen": "EZE",
-    "destino": "MAD"
+    "destino": "MAD",
+    "fecha_inicio": "2026-11-01",
+    "fecha_fin": "2026-11-30"
   }'
 ```
 **Respuesta esperada (`201 Created`):**
@@ -110,7 +112,9 @@ curl -X POST http://localhost:4000/alertas \
 {
   "status": "alerta_creada",
   "usuario_id": "pedro",
-  "ruta": {"origen": "EZE", "destino": "MAD"}
+  "ruta": {"origen": "EZE", "destino": "MAD"},
+  "fecha_inicio": "2026-11-01",
+  "fecha_fin": "2026-11-30"
 }
 ```
 
@@ -127,7 +131,9 @@ curl http://localhost:4000/alertas?usuario_id=pedro
   "alertas": [
     {
       "origen": "EZE",
-      "destino": "MAD"
+      "destino": "MAD",
+      "fecha_inicio": "2026-11-01",
+      "fecha_fin": "2026-11-30"
     }
   ],
   "total": 1
@@ -146,7 +152,7 @@ curl -N -H "Accept: text/event-stream" "http://localhost:4000/notificaciones/str
 ---
 
 ### 3. Publicar un nuevo vuelo (`POST /vuelos`)
-Publica una oferta con 1 asiento de ventana y 1 de pasillo, con temporizador de 120 segundos:
+Publica una oferta con tipo de avión, fecha y horario, 1 asiento de ventana y 1 de pasillo, con temporizador de 120 segundos:
 ```bash
 curl -X POST http://localhost:4000/vuelos \
   -H "Content-Type: application/json" \
@@ -154,7 +160,9 @@ curl -X POST http://localhost:4000/vuelos \
     "id": "VUE-OFERTA-10",
     "origen": "EZE",
     "destino": "MAD",
-    "asientos": {"ventana": 1, "pasillo": 1},
+    "tipo_avion": "Boeing 737",
+    "fecha_hora": "2026-11-15T14:30",
+    "asientos": {"ventana": 1, "pasillo": 1, "entre_asientos": 0},
     "tiempo_oferta_ms": 120000
   }'
 ```
@@ -166,12 +174,15 @@ curl -X POST http://localhost:4000/vuelos \
     "id": "VUE-OFERTA-10",
     "origen": "EZE",
     "destino": "MAD",
-    "disponibles": {"ventana": 1, "pasillo": 1, "medio": 0},
+    "tipo_avion": "Boeing 737",
+    "fecha_hora": "2026-11-15T14:30",
+    "tiempo_oferta_ms": 120000,
+    "disponibles": {"ventana": 1, "pasillo": 1, "entre_asientos": 0},
     "estado": "activo"
   }
 }
 ```
-*(En la terminal de SSE verás ingresar inmediatamente la alerta `vuelo_publicado` para el usuario `pedro`).*
+*(En la terminal de SSE verás ingresar inmediatamente la alerta `vuelo_publicado` para el usuario `pedro` dado que la fecha del vuelo coincide con su mes de interés).*
 
 ---
 
@@ -189,7 +200,10 @@ curl http://localhost:4000/vuelos
       "id": "VUE-OFERTA-10",
       "origen": "EZE",
       "destino": "MAD",
-      "disponibles": {"ventana": 1, "pasillo": 1, "medio": 0},
+      "tipo_avion": "Boeing 737",
+      "fecha_hora": "2026-11-15T14:30",
+      "tiempo_oferta_ms": 120000,
+      "disponibles": {"ventana": 1, "pasillo": 1, "entre_asientos": 0},
       "estado": "activo"
     }
   ],
@@ -302,7 +316,7 @@ curl http://localhost:4000/vuelos/VUE-OFERTA-10
   "vuelo": {
     "id": "VUE-OFERTA-10",
     "estado": "agotado",
-    "disponibles": {"ventana": 0, "pasillo": 0, "medio": 0}
+    "disponibles": {"ventana": 0, "pasillo": 0, "entre_asientos": 0}
   }
 }
 ```

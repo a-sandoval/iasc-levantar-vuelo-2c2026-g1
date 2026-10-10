@@ -12,19 +12,40 @@ defmodule LevantarVuelo.VueloTest do
   describe "Actor GenServer individual" do
     test "arranca con los asientos publicados y disponible en :pg" do
       id = "TEST-ARRANCA-1"
-      pid = iniciar_vuelo(%{id: id, origen: "EZE", destino: "MAD", asientos: %{ventana: 1, pasillo: 2, medio: 0}})
+
+      pid =
+        iniciar_vuelo(%{
+          id: id,
+          origen: "EZE",
+          destino: "MAD",
+          tipo_avion: "Boeing 737",
+          fecha_hora: "2026-11-15T14:30",
+          tiempo_oferta_ms: 120_000,
+          asientos: %{ventana: 1, pasillo: 2, entre_asientos: 0}
+        })
 
       estado = Vuelo.estado(pid)
       assert estado.origen == "EZE"
       assert estado.destino == "MAD"
-      assert estado.disponibles == %{ventana: 1, pasillo: 2, medio: 0}
+      assert estado.tipo_avion == "Boeing 737"
+      assert estado.fecha_hora == "2026-11-15T14:30"
+      assert estado.disponibles == %{ventana: 1, pasillo: 2, entre_asientos: 0}
       assert estado.estado == :activo
 
       assert {:ok, ^pid} = Vuelo.donde_esta(id)
     end
 
     test "compra atómica decrementa cupo del tipo de asiento solicitado" do
-      pid = iniciar_vuelo(%{id: "V-COMPRA-1", origen: "EZE", destino: "MIA", asientos: %{ventana: 2, pasillo: 1}})
+      pid =
+        iniciar_vuelo(%{
+          id: "V-COMPRA-1",
+          origen: "EZE",
+          destino: "MIA",
+          tipo_avion: "Boeing 737",
+          fecha_hora: "2026-11-15T14:30",
+          tiempo_oferta_ms: 120_000,
+          asientos: %{ventana: 2, pasillo: 1, entre_asientos: 0}
+        })
 
       assert {:ok, compra} = Vuelo.reservar(pid, "ana", :ventana, "idem-1")
       assert compra.usuario_id == "ana"
@@ -36,14 +57,32 @@ defmodule LevantarVuelo.VueloTest do
     end
 
     test "rechaza compra cuando no hay cupo del tipo elegido" do
-      pid = iniciar_vuelo(%{id: "V-COMPRA-2", origen: "EZE", destino: "MIA", asientos: %{ventana: 0, pasillo: 1}})
+      pid =
+        iniciar_vuelo(%{
+          id: "V-COMPRA-2",
+          origen: "EZE",
+          destino: "MIA",
+          tipo_avion: "Boeing 737",
+          fecha_hora: "2026-11-15T14:30",
+          tiempo_oferta_ms: 120_000,
+          asientos: %{ventana: 0, pasillo: 1, entre_asientos: 0}
+        })
 
       assert {:error, :sin_cupo_del_tipo} = Vuelo.reservar(pid, "ana", :ventana, "idem-2")
       assert Vuelo.estado(pid).disponibles.pasillo == 1
     end
 
     test "concurrencia masiva: carrera por el último asiento de ventana (cero sobreventas)" do
-      attrs = %{id: "CARRERA-VUELO-1", origen: "EZE", destino: "MAD", asientos: %{ventana: 1, pasillo: 0, medio: 0}}
+      attrs = %{
+        id: "CARRERA-VUELO-1",
+        origen: "EZE",
+        destino: "MAD",
+        tipo_avion: "Boeing 737",
+        fecha_hora: "2026-11-15T14:30",
+        tiempo_oferta_ms: 120_000,
+        asientos: %{ventana: 1, pasillo: 0, entre_asientos: 0}
+      }
+
       pid = iniciar_vuelo(attrs)
 
       usuarios = Enum.map(1..10, &"usuario_#{&1}")
@@ -61,14 +100,14 @@ defmodule LevantarVuelo.VueloTest do
         |> Enum.map(fn {:ok, res} -> res end)
 
       exitosos = Enum.filter(resultados, fn
-        {:ok, _} -> true
-        _ -> false
-      end)
+          {:ok, _} -> true
+          _ -> false
+        end)
 
       errores = Enum.filter(resultados, fn
-        {:error, _} -> true
-        _ -> false
-      end)
+          {:error, _} -> true
+          _ -> false
+        end)
 
       assert length(exitosos) == 1
       assert length(errores) == 9
@@ -85,7 +124,9 @@ defmodule LevantarVuelo.VueloTest do
         id: "VUELO-EXPIRA-1",
         origen: "EZE",
         destino: "BCN",
-        asientos: %{ventana: 5},
+        tipo_avion: "Airbus 320",
+        fecha_hora: "2026-11-20T10:00",
+        asientos: %{ventana: 5, pasillo: 0, entre_asientos: 0},
         tiempo_oferta_ms: 60
       }
 
@@ -105,8 +146,17 @@ defmodule LevantarVuelo.VueloTest do
     end
 
     test "retorna {:error, :no_activo} si el proceso finalizó ordenadamente" do
-      attrs = %{id: "VUELO-STOP-TEST", origen: "EZE", destino: "MDZ", asientos: %{ventana: 1}}
-      {:ok, pid} = VuelosSupervisor.iniciar_vuelo(attrs)
+      attrs = %{
+        id: "VUELO-STOP-TEST",
+        origen: "EZE",
+        destino: "MDZ",
+        tipo_avion: "Boeing 737",
+        fecha_hora: "2026-11-15T14:30",
+        tiempo_oferta_ms: 120_000,
+        asientos: %{ventana: 1, pasillo: 0, entre_asientos: 0}
+      }
+
+      pid = iniciar_vuelo(attrs)
 
       assert {:ok, _} = Vuelo.reservar(pid, "usr1", :ventana, "k1")
 
@@ -116,27 +166,43 @@ defmodule LevantarVuelo.VueloTest do
   end
 
   describe "API de Alto Nivel (Casos de Uso del Dominio)" do
-    test "publicar/1 asigna ID en frontera y emite broadcast" do
-      assert {:ok, estado} = Vuelo.publicar(%{
-        "origen" => "EZE",
-        "destino" => "MIA",
-        "asientos" => %{"ventana" => 2}
-      })
+    test "publicar/1 valida campos obligatorios y emite broadcast" do
+      assert {:error, :parametros_invalidos} =
+               Vuelo.publicar(%{
+                 "origen" => "EZE",
+                 "destino" => "MIA"
+               })
+
+      assert {:ok, estado} =
+               Vuelo.publicar(%{
+                 "origen" => "EZE",
+                 "destino" => "MIA",
+                 "tipo_avion" => "Boeing 737",
+                 "fecha_hora" => "2026-11-15T14:30",
+                 "tiempo_oferta_ms" => 120_000,
+                 "asientos" => %{"ventana" => 2, "entre_asientos" => 1}
+               })
 
       assert String.starts_with?(estado.id, "VUE-")
       assert estado.origen == "EZE"
       assert estado.destino == "MIA"
+      assert estado.tipo_avion == "Boeing 737"
+      assert estado.fecha_hora == "2026-11-15T14:30"
       assert estado.disponibles.ventana == 2
+      assert estado.disponibles.entre_asientos == 1
     end
 
     test "comprar/4 resuelve Two-Step Fallback e idempotencia" do
       vuelo_id = "VUE-CTX-#{System.unique_integer([:positive])}"
       {:ok, _} = Vuelo.publicar(%{
-        "id" => vuelo_id,
-        "origen" => "EZE",
-        "destino" => "MAD",
-        "asientos" => %{"ventana" => 1, "pasillo" => 1}
-      })
+          "id" => vuelo_id,
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Airbus 320",
+          "fecha_hora" => "2026-11-15T14:30",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+        })
 
       assert {:ok, compra} = Vuelo.comprar(vuelo_id, "usr_1", "ventana", "k-1")
       assert compra.id == "k-1"
@@ -159,17 +225,29 @@ defmodule LevantarVuelo.VueloTest do
     test "obtener/1 con Two-Step Fallback" do
       vuelo_id = "VUE-ACT-#{System.unique_integer([:positive])}"
       {:ok, _} = Vuelo.publicar(%{
-        "id" => vuelo_id,
-        "origen" => "EZE",
-        "destino" => "SCL",
-        "asientos" => %{"ventana" => 5}
-      })
+          "id" => vuelo_id,
+          "origen" => "EZE",
+          "destino" => "SCL",
+          "tipo_avion" => "Embraer 190",
+          "fecha_hora" => "2026-11-15T14:30",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 5}
+        })
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.id == vuelo_id
 
       hist_id = "VUE-HIST-#{System.unique_integer([:positive])}"
-      VuelosHistoricos.guardar(%{id: hist_id, origen: "EZE", destino: "MDZ", estado: :expirado})
+
+      VuelosHistoricos.guardar(%{
+        id: hist_id,
+        origen: "EZE",
+        destino: "MDZ",
+        tipo_avion: "Embraer 190",
+        fecha_hora: "2026-11-15T14:30",
+        tiempo_oferta_ms: 120_000,
+        estado: :expirado
+      })
 
       assert {:ok, :historico_ets, historico} = Vuelo.obtener(hist_id)
       assert historico.id == hist_id
@@ -184,14 +262,17 @@ defmodule LevantarVuelo.VueloTest do
       assert is_integer(catalogo.total_historicos)
     end
 
-    test "crear_alerta/3 y listar_alertas/1" do
+    test "crear_alerta/5 y listar_alertas/1" do
       usuario = "user_alert_vuelo_#{System.unique_integer([:positive])}"
-      assert {:ok, res} = Vuelo.crear_alerta(usuario, "EZE", "JFK")
+      assert {:ok, res} = Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-01", "2026-11-30")
       assert res.usuario_id == usuario
       assert res.ruta == %{origen: "EZE", destino: "JFK"}
+      assert res.fecha_inicio == "2026-11-01"
+      assert res.fecha_fin == "2026-11-30"
 
       assert {:ok, alertas} = Vuelo.listar_alertas(usuario)
-      assert %{origen: "EZE", destino: "JFK"} in alertas
+
+      assert %{origen: "EZE", destino: "JFK", fecha_inicio: "2026-11-01", fecha_fin: "2026-11-30"} in alertas
     end
   end
 end

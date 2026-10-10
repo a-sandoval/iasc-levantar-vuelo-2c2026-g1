@@ -11,14 +11,18 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
         id: "TEST-HIST-1",
         origen: "EZE",
         destino: "MAD",
+        tipo_avion: "Boeing 737",
+        fecha_hora: "2026-11-15T14:30",
+        tiempo_oferta_ms: 120_000,
         estado: :agotado,
-        disponibles: %{ventana: 0, pasillo: 0, medio: 0}
+        disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}
       }
 
       assert :ok = VuelosHistoricos.guardar(snapshot)
       assert {:ok, recuperado} = VuelosHistoricos.obtener("TEST-HIST-1")
       assert recuperado.id == "TEST-HIST-1"
       assert recuperado.estado == :agotado
+      assert recuperado.tipo_avion == "Boeing 737"
     end
 
     test "retorna :error si el vuelo no existe en históricos" do
@@ -36,19 +40,46 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
     end
   end
 
-  describe "Suscripciones (Repositorio G-Set)" do
-    test "registra alertas y busca suscriptores por ruta O(1)" do
-      Suscripciones.guardar("user_juan", "EZE", "JFK")
-      Suscripciones.guardar("user_maria", "EZE", "JFK")
-      Suscripciones.guardar("user_pedro", "EZE", "MIA")
+  describe "Suscripciones (Repositorio G-Set con rango de fechas)" do
+    test "registra alertas por rango [fecha_inicio, fecha_fin] y busca suscriptores por fecha_hora" do
+      # Alerta de día puntual (inicio == fin)
+      Suscripciones.guardar("user_fecha_15", "EZE", "JFK", "2026-11-15", "2026-11-15")
+      # Alerta de mes completo (primer y último día)
+      Suscripciones.guardar("user_mes_nov", "EZE", "JFK", "2026-11-01", "2026-11-30")
+      # Otra ruta
+      Suscripciones.guardar("user_otro_destino", "EZE", "MIA", "2026-11-15", "2026-11-15")
+      # Mes siguiente
+      Suscripciones.guardar("user_mes_dic", "EZE", "JFK", "2026-12-01", "2026-12-31")
 
-      suscriptores_jfk = Suscripciones.buscar_suscriptores("EZE", "JFK")
-      assert "user_juan" in suscriptores_jfk
-      assert "user_maria" in suscriptores_jfk
-      refute "user_pedro" in suscriptores_jfk
+      # Vuelo el 15 de noviembre: coincide el puntual del 15 y el del mes de noviembre
+      suscriptores_15_nov = Suscripciones.buscar_suscriptores("EZE", "JFK", "2026-11-15T10:00")
+      assert "user_fecha_15" in suscriptores_15_nov
+      assert "user_mes_nov" in suscriptores_15_nov
+      refute "user_otro_destino" in suscriptores_15_nov
+      refute "user_mes_dic" in suscriptores_15_nov
 
-      alertas_juan = Suscripciones.listar_por_usuario("user_juan")
-      assert %{origen: "EZE", destino: "JFK"} in alertas_juan
+      # Vuelo el 20 de noviembre: solo coincide el del mes de noviembre
+      suscriptores_20_nov = Suscripciones.buscar_suscriptores("EZE", "JFK", "2026-11-20T18:00")
+      refute "user_fecha_15" in suscriptores_20_nov
+      assert "user_mes_nov" in suscriptores_20_nov
+
+      # Vuelo en diciembre: solo coincide el del mes de diciembre
+      suscriptores_dic = Suscripciones.buscar_suscriptores("EZE", "JFK", "2026-12-05T08:00")
+      refute "user_fecha_15" in suscriptores_dic
+      refute "user_mes_nov" in suscriptores_dic
+      assert "user_mes_dic" in suscriptores_dic
+    end
+
+    test "listar_por_usuario retorna alertas con fecha_inicio y fecha_fin" do
+      usuario = "user_alertas_list_#{System.unique_integer([:positive])}"
+      Suscripciones.guardar(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")
+      Suscripciones.guardar(usuario, "EZE", "MAD", "2026-12-01", "2026-12-31")
+
+      alertas = Suscripciones.listar_por_usuario(usuario)
+
+      assert %{origen: "EZE", destino: "JFK", fecha_inicio: "2026-11-15", fecha_fin: "2026-11-15"} in alertas
+
+      assert %{origen: "EZE", destino: "MAD", fecha_inicio: "2026-12-01", fecha_fin: "2026-12-31"} in alertas
     end
   end
 
