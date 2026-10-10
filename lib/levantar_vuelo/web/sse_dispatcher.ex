@@ -39,7 +39,8 @@ defmodule LevantarVuelo.Web.SseDispatcher do
 
   @impl true
   def handle_info({:evento_cluster, {:vuelo_publicado, vuelo}}, state) do
-    suscriptores = Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino)
+    suscriptores =
+      Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino, vuelo.fecha_hora)
 
     for usuario_id <- suscriptores do
       notif = %{
@@ -49,6 +50,9 @@ defmodule LevantarVuelo.Web.SseDispatcher do
         vuelo_id: vuelo.id,
         origen: vuelo.origen,
         destino: vuelo.destino,
+        tipo_avion: vuelo.tipo_avion,
+        fecha_hora: vuelo.fecha_hora,
+        tiempo_oferta_ms: vuelo.tiempo_oferta_ms,
         disponibles: vuelo.disponibles,
         timestamp: System.system_time(:millisecond)
       }
@@ -79,8 +83,9 @@ defmodule LevantarVuelo.Web.SseDispatcher do
   # ============================================================================
 
   defp despachar_cierre(vuelo, motivo) do
-    # Notificamos exclusivamente a los interesados en la ruta
-    destinatarios = Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino)
+    # Notificamos a los interesados en la ruta que coinciden con la fecha/mes
+    destinatarios =
+      Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino, vuelo.fecha_hora)
 
     for usuario_id <- destinatarios do
       notif = %{
@@ -91,6 +96,8 @@ defmodule LevantarVuelo.Web.SseDispatcher do
         vuelo_id: vuelo.id,
         origen: vuelo.origen,
         destino: vuelo.destino,
+        tipo_avion: vuelo.tipo_avion,
+        fecha_hora: vuelo.fecha_hora,
         timestamp: System.system_time(:millisecond)
       }
 

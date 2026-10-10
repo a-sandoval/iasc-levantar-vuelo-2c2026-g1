@@ -39,7 +39,14 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
-          mensaje: "Se requiere origen y destino"
+          mensaje:
+            "Se requiere origen, destino, tipo_avion, fecha_hora, asientos y tiempo_oferta_ms"
+        })
+
+      {:error, :vuelo_ya_existe} ->
+        json_response(conn, 409, %{
+          error: "vuelo_ya_existe",
+          mensaje: "Ya existe un vuelo activo o historico con el ID especificado"
         })
 
       {:error, reason} ->
@@ -56,19 +63,24 @@ defmodule LevantarVuelo.Web.Router do
     usuario_id = params["usuario_id"]
     origen = params["origen"]
     destino = params["destino"]
+    fecha_inicio = params["fecha_inicio"]
+    fecha_fin = params["fecha_fin"]
 
-    case Vuelo.crear_alerta(usuario_id, origen, destino) do
+    case Vuelo.crear_alerta(usuario_id, origen, destino, fecha_inicio, fecha_fin) do
       {:ok, info} ->
         json_response(conn, 201, %{
           status: "alerta_creada",
           usuario_id: info.usuario_id,
-          ruta: info.ruta
+          ruta: info.ruta,
+          fecha_inicio: info.fecha_inicio,
+          fecha_fin: info.fecha_fin
         })
 
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
-          mensaje: "Se requiere usuario_id, origen y destino"
+          mensaje:
+            "Se requiere usuario_id, origen, destino, fecha_inicio y fecha_fin (con fecha_inicio <= fecha_fin)"
         })
     end
   end
