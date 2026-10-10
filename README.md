@@ -1,48 +1,382 @@
-# Levantar Vuelo
+# Levantar Vuelo — Plataforma Distribuida de Pasajes en Tiempo Real
 
-TP de Arquitecturas Concurrentes (IASC), 2C 2026, grupo 1.
+> **Trabajo Práctico de Arquitecturas Concurrentes y Distribuidas (IASC)**  
+> **2C 2026 — Grupo 1**  
+> Implementado en **Elixir / OTP 27** sobre la máquina virtual BEAM.
 
-Sistema de reserva y compra de pasajes en ofertas por tiempo limitado, en Elixir/OTP.
+---
 
-## Estado actual
+## 1. Descripción de la Arquitectura
 
-Setup inicial del proyecto:
+Sistema concurrente y distribuido de reserva y compra de pasajes en ofertas de alta concurrencia y tiempo limitado. El sistema aplica una separación física de responsabilidades para satisfacer el teorema CAP según el tipo de dato:
 
-- `LevantarVuelo.Vuelo`: un GenServer por vuelo, que guarda en memoria los asientos disponibles por tipo (ventana, pasillo, medio) y las reservas pendientes.
-- Árbol de supervisión: un supervisor raíz y un `DynamicSupervisor` que arranca un `Vuelo` por cada vuelo publicado.
+* **Hot Path Transaccional (CP):**
+  * **Inventario estrictamente decreciente y atómico:** Las compras descuentan cupos en firme (`:ventana`, `:pasillo`, `:medio`). No existen reservas pendientes ni sobreventas (*zero overbooking*).
+  * **Functional Core determinista (`LevantarVuelo.Vuelo.Core`):** Máquina de estados pura sin efectos colaterales (timestamps e IDs inyectados desde la frontera), lista para replicación por log de consenso (Raft / `:ra` en Fase 3).
+  * **Idempotencia transaccional:** Tolera reintentos de red sin cobros duplicados mediante `idempotency_key`.
+  * **Imperative Shell (`LevantarVuelo.Vuelo`):** Actor GenServer que serializa compras en su mailbox, programa temporizadores monotónicos de expiración (`Process.send_after/3`) y publica su ubicación transparente en el grupo `:pg` (`:vuelos_activos` y `{:vuelo, id}`).
+* **Cold Path de Catálogo e Históricos (AP):**
+  * **Almacén en RAM (`LocalStore`):** Tablas `:ets` con concurrencia habilitada (`read_concurrency: true`, `write_concurrency: true`).
+  * **Repositorios de Dominio:** Encapsulan el acceso a datos (`VuelosHistoricos`, `Suscripciones` y `Notificaciones`).
+  * **Consistencia Eventual Fuerte (CvRDT):** Implementación de **G-Sets** para suscripciones y **2P-Sets (Two-Phase Sets)** para notificaciones ($\text{Pendientes} = \text{Recibidas} \setminus \text{Leídas}$).
+* **Two-Step Fallback (HTTP 200 / 409 / 410 / 404):**
+  * Cualquier consulta o intento de compra evalúa primero si el vuelo vive en memoria activa (`:pg`).
+  * Si el vuelo agotó sus asientos o expiró, ejecuta un *Graceful Exit* volcando su instantánea al histórico. La API resuelve el fallback consultando `VuelosHistoricos` en ETS, respondiendo **HTTP 410 Gone** con el motivo de cierre (`:agotado` o `:expirado`) en lugar de un error de proceso colapsado.
+* **Streaming en Tiempo Real (SSE):**
+  * Patrón **Fan-out on Write**: eventos difundidos por `:pg` al bus `:cluster_eventos` y ruteados a conexiones abiertas vía `LevantarVuelo.SseRegistry`.
+  * **Tópico acotado a la ruta (`{origen, destino}`):** El bus de eventos notifica exclusivamente a los interesados en la ruta. Las compras de pasajes son operaciones síncronas en el Hot Path sin eventos asíncronos residuales.
 
+---
+
+## 2. Requisitos
+
+* **Elixir 1.17+** y **Erlang/OTP 27**
+* *(Opcional)*: **Docker & Docker Compose** (para pruebas de empaquetado multi-nodo)
+
+---
+
+## 3. Ejecución Local en Nodo Único (Sin Docker — Fase 1)
+
+En la Fase 1 validamos toda la lógica de negocio, los actores OTP, el almacén ETS y la API HTTP en un **nodo único**:
+
+### 3.1 Instalar dependencias y compilar
+```bash
+mix deps.get
+mix compile
 ```
-LevantarVuelo.Supervisor (one_for_one)
-└── LevantarVuelo.VuelosSupervisor (DynamicSupervisor)
-    ├── Vuelo
-    └── ...   uno por vuelo
-```
 
-Todo el estado vive en memoria y corre en un solo nodo. Si un `Vuelo` se cae, el supervisor lo reinicia con los datos con los que se publicó y se pierden sus reservas.
-
-## Requisitos
-
-- Elixir 1.18 o superior, con Erlang/OTP.
-
-## Cómo usarlo
-
-Tests:
-
+### 3.2 Correr la suite de pruebas automatizadas
+Ejecuta los tests unitarios del Core, concurrencia masiva (carreras de 10 procesos por el último asiento), repositorios ETS y endpoints HTTP:
 ```bash
 mix test
 ```
 
-Consola interactiva:
+### 3.3 Iniciar el servidor localmente
+Podés levantar el nodo en modo servidor directamente en el puerto `4000`:
 
+#### Opción A: Modo interactivo con consola Elixir (IEx)
 ```bash
 iex -S mix
 ```
+Esto levanta todo el árbol de supervisión (Data Store ETS, supervisores de vuelos, registry SSE y servidor Bandit en `http://localhost:4000`) y te deja una terminal interactiva para inspeccionar el estado en vivo.
 
+#### Opción B: Modo servidor en segundo plano / terminal
+```bash
+mix run --no-halt
+```
+
+### 3.4 Inspección visual con Erlang Observer (`:observer.start()`)
+En desarrollo local podés abrir la interfaz gráfica de Observer para examinar el árbol de supervisores, el uso de memoria de la BEAM y las tablas ETS:
 ```elixir
-alias LevantarVuelo.Vuelo
+iex -S mix
+iex(1)> :observer.start()
+```
 
-attrs = %{origen: "EZE", destino: "MAD", asientos: %{ventana: 1, pasillo: 1}}
-{:ok, vuelo} = DynamicSupervisor.start_child(LevantarVuelo.VuelosSupervisor, {Vuelo, attrs})
-{:ok, reserva} = Vuelo.reservar(vuelo, "ana")
-Vuelo.estado(vuelo)
+---
+
+## 4. Especificación de la API HTTP / REST y SSE
+
+La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en Docker):
+
+| Método | Endpoint | Descripción | Parámetros / Body | Códigos HTTP |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST` | `/alertas` | Registra interés de un usuario en una ruta aérea (G-Set) | JSON: `usuario_id`, `origen`, `destino` | `201 Created`, `400 Bad Request` |
+| `GET` | `/alertas` | Consulta todas las rutas suscritas por un usuario | Query param: `?usuario_id=...` | `200 OK`, `400 Bad Request` |
+| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON: `id` *(opc)*, `origen`, `destino`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `400 Bad Request` |
+| `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Ninguno | `200 OK` |
+| `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
+| `POST` | `/reservas` | Compra atómica con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento`, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found` |
+| `GET` | `/notificaciones/stream` | Canal de streaming Server-Sent Events (SSE) | Query param: `?usuario_id=...` | `200 OK` (chunked), `400 Bad Request` |
+
+---
+
+## 5. Guía de Pruebas y Smoke Test Manual con cURL (Local: Puerto 4000)
+
+Con el servidor corriendo localmente (`mix run --no-halt` o `iex -S mix`), podés probar todos los flujos de negocio contra `http://localhost:4000`:
+
+### 1. Registrar una alerta de ruta (`POST /alertas`)
+Registra el interés del usuario `pedro` en vuelos desde Buenos Aires (`EZE`) hacia Madrid (`MAD`):
+```bash
+curl -X POST http://localhost:4000/alertas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "usuario_id": "pedro",
+    "origen": "EZE",
+    "destino": "MAD"
+  }'
+```
+**Respuesta esperada (`201 Created`):**
+```json
+{
+  "status": "alerta_creada",
+  "usuario_id": "pedro",
+  "ruta": {"origen": "EZE", "destino": "MAD"}
+}
+```
+
+---
+
+### 1b. Consultar las alertas configuradas de un usuario (`GET /alertas`)
+```bash
+curl http://localhost:4000/alertas?usuario_id=pedro
+```
+**Respuesta esperada (`200 OK`):**
+```json
+{
+  "usuario_id": "pedro",
+  "alertas": [
+    {
+      "origen": "EZE",
+      "destino": "MAD"
+    }
+  ],
+  "total": 1
+}
+```
+
+---
+
+### 2. Conectar al stream de eventos SSE (`GET /notificaciones/stream`)
+Abrí una segunda terminal para observar las notificaciones en vivo del usuario `pedro`:
+```bash
+curl -N -H "Accept: text/event-stream" "http://localhost:4000/notificaciones/stream?usuario_id=pedro"
+```
+*(Quedará abierta recibiendo eventos en tiempo real y enviando pings periódicos).*
+
+---
+
+### 3. Publicar un nuevo vuelo (`POST /vuelos`)
+Publica una oferta con 1 asiento de ventana y 1 de pasillo, con temporizador de 120 segundos:
+```bash
+curl -X POST http://localhost:4000/vuelos \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "VUE-OFERTA-10",
+    "origen": "EZE",
+    "destino": "MAD",
+    "asientos": {"ventana": 1, "pasillo": 1},
+    "tiempo_oferta_ms": 120000
+  }'
+```
+**Respuesta esperada (`201 Created`):**
+```json
+{
+  "status": "vuelo_publicado",
+  "vuelo": {
+    "id": "VUE-OFERTA-10",
+    "origen": "EZE",
+    "destino": "MAD",
+    "disponibles": {"ventana": 1, "pasillo": 1, "medio": 0},
+    "estado": "activo"
+  }
+}
+```
+*(En la terminal de SSE verás ingresar inmediatamente la alerta `vuelo_publicado` para el usuario `pedro`).*
+
+---
+
+### 4. Consultar el catálogo unificado de vuelos (`GET /vuelos`)
+```bash
+curl http://localhost:4000/vuelos
+```
+**Respuesta esperada (`200 OK`):**
+```json
+{
+  "total_activos": 1,
+  "total_historicos": 0,
+  "vuelos_activos": [
+    {
+      "id": "VUE-OFERTA-10",
+      "origen": "EZE",
+      "destino": "MAD",
+      "disponibles": {"ventana": 1, "pasillo": 1, "medio": 0},
+      "estado": "activo"
+    }
+  ],
+  "vuelos_historicos": []
+}
+```
+
+---
+
+### 5. Compra atómica de asiento (`POST /reservas`)
+Compra el asiento de ventana enviando una clave de idempotencia:
+```bash
+curl -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "carlos",
+    "tipo_asiento": "ventana",
+    "idempotency_key": "k-carlos-1"
+  }'
+```
+**Respuesta esperada (`200 OK`):**
+```json
+{
+  "status": "confirmada",
+  "compra": {
+    "id": "k-carlos-1",
+    "usuario_id": "carlos",
+    "vuelo_id": "VUE-OFERTA-10",
+    "tipo_asiento": "ventana",
+    "timestamp": 1775775939000
+  }
+}
+```
+
+---
+
+### 6. Verificación de idempotencia transaccional (Reintento de red)
+Reenviar exactamente la misma petición con `idempotency_key: "k-carlos-1"`:
+```bash
+curl -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "carlos",
+    "tipo_asiento": "ventana",
+    "idempotency_key": "k-carlos-1"
+  }'
+```
+**Respuesta esperada (`200 OK` idéntico sin decrementar stock extra):**
+```json
+{
+  "status": "confirmada",
+  "compra": {
+    "id": "k-carlos-1",
+    "usuario_id": "carlos",
+    "vuelo_id": "VUE-OFERTA-10",
+    "tipo_asiento": "ventana",
+    "timestamp": 1775775939000
+  }
+}
+```
+
+---
+
+### 7. Rechazo por falta de cupo del tipo solicitado (`409 Conflict`)
+Intentar comprar otro asiento de ventana cuando el stock de ventana ya es 0:
+```bash
+curl -i -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "lucia",
+    "tipo_asiento": "ventana"
+  }'
+```
+**Respuesta esperada (`409 Conflict`):**
+```json
+{
+  "error": "sin_cupo_del_tipo",
+  "tipo_asiento": "ventana",
+  "mensaje": "No quedan asientos disponibles del tipo solicitado"
+}
+```
+
+---
+
+### 8. Agotar el vuelo y verificar el Two-Step Fallback
+Comprar el último asiento restante (`pasillo`):
+```bash
+curl -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "maria",
+    "tipo_asiento": "pasillo",
+    "idempotency_key": "k-maria-2"
+  }'
+```
+Al llegar a 0 asientos totales, el actor del vuelo vuelca el snapshot final a `:vuelos_historicos` en ETS, emite el evento de cierre por `:pg` a los suscriptores de la ruta y finaliza ordenadamente con `{:stop, :normal}`.
+
+#### A. Consulta de estado post-mortem (`GET /vuelos/:id`):
+```bash
+curl http://localhost:4000/vuelos/VUE-OFERTA-10
+```
+**Respuesta esperada (`200 OK` desde ETS):**
+```json
+{
+  "origen_datos": "historico_ets",
+  "vuelo": {
+    "id": "VUE-OFERTA-10",
+    "estado": "agotado",
+    "disponibles": {"ventana": 0, "pasillo": 0, "medio": 0}
+  }
+}
+```
+
+#### B. Intento de compra sobre el vuelo cerrado (`410 Gone`):
+```bash
+curl -i -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "tarde",
+    "tipo_asiento": "pasillo"
+  }'
+```
+**Respuesta esperada (`410 Gone`):**
+```json
+{
+  "error": "vuelo_finalizado",
+  "motivo": "agotado",
+  "mensaje": "El vuelo ya no acepta compras porque ha finalizado"
+}
+```
+
+---
+
+### 9. Consulta de un identificador inexistente (`404 Not Found`)
+```bash
+curl -i http://localhost:4000/vuelos/VUELO-FANTASMA-999
+```
+**Respuesta esperada (`404 Not Found`):**
+```json
+{
+  "error": "vuelo_no_encontrado",
+  "mensaje": "El identificador no corresponde a ningún vuelo activo ni histórico"
+}
+```
+
+---
+
+## 6. Herramientas de Prueba y Validación
+
+Disponés de 3 vías adicionales para validar la solución completa:
+
+1. **Script Bash automatizado:**
+   ```bash
+   ./scripts/smoke_test.sh
+   # O especificando URL alternativa:
+   ./scripts/smoke_test.sh http://localhost:4000
+   ```
+2. **Colección de Postman:**
+   Importar el archivo [`levantar_vuelo.postman_collection.json`](./levantar_vuelo.postman_collection.json) (v2.1). Cuenta con todas las peticiones numeradas en secuencia, cuerpos en formato `JSON` nativo y variables parametrizadas (`{{base_url}}`, `{{vuelo_id}}`).
+3. **Cliente REST de VS Code / IDE:**
+   Utilizar el archivo [`requests.http`](./requests.http) para disparar peticiones directamente desde el editor.
+
+---
+
+## 7. Despliegue con Docker Compose (Clúster Multinodo — Preparación Fase 2/4)
+
+Si deseás validar el empaquetado en release y la malla de nodos BEAM interconectados mediante `libcluster`:
+
+| Servicio | Nodo BEAM | Puerto HTTP Host |
+| :--- | :--- | :--- |
+| `nodo1` | `levantar_vuelo@nodo1` | `http://localhost:4001` |
+| `nodo2` | `levantar_vuelo@nodo2` | `http://localhost:4002` |
+| `nodo3` | `levantar_vuelo@nodo3` | `http://localhost:4003` |
+
+```bash
+# Iniciar clúster de 3 nodos
+docker compose build
+docker compose up -d
+
+# Probar smoke test contra el nodo 1 del contenedor
+./scripts/smoke_test.sh http://localhost:4001
+
+# Detener clúster
+docker compose down
 ```

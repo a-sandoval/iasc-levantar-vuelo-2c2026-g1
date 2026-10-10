@@ -1,16 +1,40 @@
 defmodule LevantarVuelo.Application do
-  @moduledoc false
+  @moduledoc """
+  Árbol de supervisión raíz del nodo.
+
+  Estrategia: :one_for_one en la raíz para garantizar aislamiento de radios de falla (blast radius).
+  Supervisa los subsistemas mayores:
+  1. Cluster.Supervisor (libcluster mesh)
+  2. CoreSupervisor (LocalStore ETS + VuelosSupervisor)
+  3. WebSupervisor (SseRegistry + SseDispatcher + Bandit)
+  """
 
   use Application
 
   @impl true
   def start(_type, _args) do
+    asegurar_pg()
+
+    topologies = Application.get_env(:libcluster, :topologies, [])
+
     children = [
-      # Los vuelos no se conocen al arrancar: cada uno se agrega con
-      # DynamicSupervisor.start_child/2 cuando se publica.
-      {DynamicSupervisor, name: LevantarVuelo.VuelosSupervisor, strategy: :one_for_one}
+      # 1. libcluster para formación y descubrimiento automático de la malla
+      {Cluster.Supervisor, [topologies, [name: LevantarVuelo.ClusterSupervisor]]},
+
+      # 2. Dominio de Negocio (LocalStore ETS + VuelosSupervisor)
+      LevantarVuelo.CoreSupervisor,
+
+      # 3. Capa Web y Streaming (SseRegistry + SseDispatcher + Bandit)
+      LevantarVuelo.WebSupervisor
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: LevantarVuelo.Supervisor)
+  end
+
+  defp asegurar_pg do
+    case :pg.start_link() do
+      {:ok, _pid} -> :ok
+      {:error, {:already_started, _pid}} -> :ok
+    end
   end
 end
