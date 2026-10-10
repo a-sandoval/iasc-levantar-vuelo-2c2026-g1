@@ -54,19 +54,28 @@ defmodule LevantarVuelo.Vuelo do
           _ -> generar_id()
         end
 
-      vuelo_params =
-        params
-        |> Map.put("id", id)
-        |> Map.put(:id, id)
+      cond do
+        donde_esta(id) != :error ->
+          {:error, :vuelo_ya_existe}
 
-      case VuelosSupervisor.iniciar_vuelo(vuelo_params) do
-        {:ok, pid} ->
-          estado_core = estado(pid)
-          SseDispatcher.publicar_evento({:vuelo_publicado, estado_core})
-          {:ok, estado_core}
+        match?({:ok, _}, VuelosHistoricos.obtener(id)) ->
+          {:error, :vuelo_ya_existe}
 
-        {:error, reason} ->
-          {:error, reason}
+        true ->
+          vuelo_params =
+            params
+            |> Map.put("id", id)
+            |> Map.put(:id, id)
+
+          case VuelosSupervisor.iniciar_vuelo(vuelo_params) do
+            {:ok, pid} ->
+              estado_core = estado(pid)
+              SseDispatcher.publicar_evento({:vuelo_publicado, estado_core})
+              {:ok, estado_core}
+
+            {:error, reason} ->
+              {:error, reason}
+          end
       end
     else
       {:error, :parametros_invalidos}

@@ -117,6 +117,34 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["vuelo"]["estado"] == "activo"
     end
 
+    test "rechaza con 409 Conflict si ya existe un vuelo con el mismo ID" do
+      payload = %{
+        "id" => "VUELO-CONFLICT-1",
+        "origen" => "EZE",
+        "destino" => "MIA",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-11-15T14:30",
+        "asientos" => %{"ventana" => 2},
+        "tiempo_oferta_ms" => 120_000
+      }
+
+      conn1 =
+        conn(:post, "/vuelos", Jason.encode!(payload))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn1.status == 201
+
+      conn2 =
+        conn(:post, "/vuelos", Jason.encode!(payload))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn2.status == 409
+      response = Jason.decode!(conn2.resp_body)
+      assert response["error"] == "vuelo_ya_existe"
+    end
+
     test "si no se envía ID, la frontera genera uno automáticamente con prefijo VUE-" do
       conn =
         conn(:post, "/vuelos", Jason.encode!(%{

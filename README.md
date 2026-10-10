@@ -82,7 +82,7 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 | :--- | :--- | :--- | :--- | :--- |
 | `POST` | `/alertas` | Registra interés de un usuario en una ruta y rango de fechas | JSON: `usuario_id`, `origen`, `destino`, `fecha_inicio`, `fecha_fin` | `201 Created`, `400 Bad Request` |
 | `GET` | `/alertas` | Consulta todas las rutas suscritas por un usuario | Query param: `?usuario_id=...` | `200 OK`, `400 Bad Request` |
-| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `400 Bad Request` |
+| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `409 Conflict`, `400 Bad Request` |
 | `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Ninguno | `200 OK` |
 | `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
 | `POST` | `/reservas` | Compra atómica con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento`, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found` |

@@ -81,6 +81,18 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
 
       assert %{origen: "EZE", destino: "MAD", fecha_inicio: "2026-12-01", fecha_fin: "2026-12-31"} in alertas
     end
+
+    test "la creación de alertas es idempotente (no duplica suscripciones idénticas en el G-Set)" do
+      usuario = "user_idem_#{System.unique_integer([:positive])}"
+      Suscripciones.guardar(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")
+      Suscripciones.guardar(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")
+
+      alertas = Suscripciones.listar_por_usuario(usuario)
+      assert length(alertas) == 1
+
+      suscriptores = Suscripciones.buscar_suscriptores("EZE", "JFK", "2026-11-15T12:00")
+      assert Enum.count(suscriptores, &(&1 == usuario)) == 1
+    end
   end
 
   describe "Notificaciones (Repositorio 2P-Set CvRDT: Pendientes = Recibidas \\ Leídas)" do

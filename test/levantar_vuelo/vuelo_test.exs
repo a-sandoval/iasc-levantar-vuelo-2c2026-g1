@@ -192,6 +192,26 @@ defmodule LevantarVuelo.VueloTest do
       assert estado.disponibles.entre_asientos == 1
     end
 
+    test "rechaza publicar si el vuelo con el mismo ID ya existe (activo o historico)" do
+      vuelo_id = "VUE-DUP-#{System.unique_integer([:positive])}"
+      params = %{
+        "id" => vuelo_id,
+        "origen" => "EZE",
+        "destino" => "MIA",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-11-15T14:30",
+        "tiempo_oferta_ms" => 120_000,
+        "asientos" => %{"ventana" => 2}
+      }
+
+      assert {:ok, _} = Vuelo.publicar(params)
+      assert {:error, :vuelo_ya_existe} = Vuelo.publicar(params)
+
+      hist_id = "VUE-DUP-HIST-#{System.unique_integer([:positive])}"
+      VuelosHistoricos.guardar(%{id: hist_id, origen: "EZE", destino: "MDZ", estado: :expirado})
+      assert {:error, :vuelo_ya_existe} = Vuelo.publicar(Map.put(params, "id", hist_id))
+    end
+
     test "comprar/4 resuelve Two-Step Fallback e idempotencia" do
       vuelo_id = "VUE-CTX-#{System.unique_integer([:positive])}"
       {:ok, _} = Vuelo.publicar(%{

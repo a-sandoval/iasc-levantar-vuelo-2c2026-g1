@@ -43,6 +43,12 @@ defmodule LevantarVuelo.Web.Router do
             "Se requiere origen, destino, tipo_avion, fecha_hora, asientos y tiempo_oferta_ms"
         })
 
+      {:error, :vuelo_ya_existe} ->
+        json_response(conn, 409, %{
+          error: "vuelo_ya_existe",
+          mensaje: "Ya existe un vuelo activo o historico con el ID especificado"
+        })
+
       {:error, reason} ->
         json_response(conn, 500, %{
           error: "error_al_iniciar_vuelo",
