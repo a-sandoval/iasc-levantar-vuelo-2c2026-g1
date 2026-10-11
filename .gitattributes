@@ -1,0 +1,4 @@
+# Normaliza fines de linea en el repo; los scripts deben quedar en LF para correr en bash/Docker.
+* text=auto
+*.sh text eol=lf
+Dockerfile text eol=lf
