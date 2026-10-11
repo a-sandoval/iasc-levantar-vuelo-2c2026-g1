@@ -1,0 +1,106 @@
+### Variables de entorno
+@host = http://localhost:4000
+@vuelo_id = VUE-HTTP-DEMO
+
+### 1. Registrar Alerta de Búsqueda
+POST {{host}}/alertas
+Content-Type: application/json
+
+{
+  "usuario_id": "pedro",
+  "origen": "EZE",
+  "destino": "MAD",
+  "fecha_inicio": "2026-11-01",
+  "fecha_fin": "2026-11-30"
+}
+
+### 1b. Listar Alertas de un Usuario
+GET {{host}}/alertas?usuario_id=pedro
+
+### 2. Publicar Nuevo Vuelo
+POST {{host}}/vuelos
+Content-Type: application/json
+
+{
+  "id": "{{vuelo_id}}",
+  "origen": "EZE",
+  "destino": "MAD",
+  "tipo_avion": "Boeing 737",
+  "fecha_hora": "2026-11-15T14:30",
+  "asientos": {
+    "ventana": 1,
+    "pasillo": 1,
+    "entre_asientos": 0
+  },
+  "tiempo_oferta_ms": 120000
+}
+
+### 3. Listar Catálogo Completo (Activos en RAM + Históricos en ETS)
+GET {{host}}/vuelos
+
+### 4. Consultar Vuelo Específico (Memoria Activa)
+GET {{host}}/vuelos/{{vuelo_id}}
+
+### 5. Comprar Asiento de Ventana (200 OK)
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "carlos",
+  "tipo_asiento": "ventana",
+  "idempotency_key": "k-carlos-1"
+}
+
+### 6. Reintento Idempotente (200 OK idéntico, sin doble cobro)
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "carlos",
+  "tipo_asiento": "ventana",
+  "idempotency_key": "k-carlos-1"
+}
+
+### 7. Rechazo por Falta de Cupo de Ventana (409 Conflict)
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "lucia",
+  "tipo_asiento": "ventana"
+}
+
+### 8. Comprar Último Asiento Pasillo (Agotar Vuelo y Graceful Exit)
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "maria",
+  "tipo_asiento": "pasillo",
+  "idempotency_key": "k-maria-2"
+}
+
+### 9. Two-Step Fallback: Consultar Vuelo Finalizado (200 OK desde ETS)
+GET {{host}}/vuelos/{{vuelo_id}}
+
+### 10. Compra Rechazada sobre Vuelo Finalizado (410 Gone)
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "tarde",
+  "tipo_asiento": "pasillo"
+}
+
+### 11. Consultar Vuelo Inexistente (404 Not Found)
+GET {{host}}/vuelos/VUELO-INEXISTENTE-999
+
+### 12. Conexión Stream SSE (abrir en terminal o cliente SSE)
+# curl -N -H "Accept: text/event-stream" "{{host}}/notificaciones/stream?usuario_id=pedro"
+GET {{host}}/notificaciones/stream?usuario_id=pedro
+Accept: text/event-stream

@@ -1,0 +1,301 @@
+{
+  "info": {
+    "name": "Levantar Vuelo API",
+    "description": "Colección de pruebas para la plataforma Levantar Vuelo (IASC 2C2026 Grupo 1)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:4000",
+      "type": "string"
+    },
+    {
+      "key": "vuelo_id",
+      "value": "VUE-POSTMAN-1",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Crear Alerta de Ruta (POST /alertas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"usuario_id\": \"postman_user\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"fecha_inicio\": \"2026-11-01\",\n  \"fecha_fin\": \"2026-11-30\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/alertas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "alertas"
+          ]
+        }
+      }
+    },
+    {
+      "name": "1b. Listar Alertas de Usuario (GET /alertas)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/alertas?usuario_id=postman_user",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "alertas"
+          ],
+          "query": [
+            {
+              "key": "usuario_id",
+              "value": "postman_user"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Publicar Vuelo (POST /vuelos)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": \"{{vuelo_id}}\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/vuelos",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "vuelos"
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Listar Vuelos Catálogo (GET /vuelos)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/vuelos",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "vuelos"
+          ]
+        }
+      }
+    },
+    {
+      "name": "4. Consultar Vuelo Específico (GET /vuelos/:id)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/vuelos/{{vuelo_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "vuelos",
+            "{{vuelo_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "5. Comprar Asiento Ventana (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}\",\n  \"usuario_id\": \"postman_user\",\n  \"tipo_asiento\": \"ventana\",\n  \"idempotency_key\": \"idem-postman-1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
+    },
+    {
+      "name": "6. Reintento Idempotente (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}\",\n  \"usuario_id\": \"postman_user\",\n  \"tipo_asiento\": \"ventana\",\n  \"idempotency_key\": \"idem-postman-1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
+    },
+    {
+      "name": "7. Comprar Último Asiento Pasillo (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}\",\n  \"usuario_id\": \"otro_user\",\n  \"tipo_asiento\": \"pasillo\",\n  \"idempotency_key\": \"idem-postman-2\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
+    },
+    {
+      "name": "8. Fallback 410 Vuelo Agotado (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}\",\n  \"usuario_id\": \"tarde_user\",\n  \"tipo_asiento\": \"pasillo\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
+    },
+    {
+      "name": "9. Two-Step Fallback en Histórico (GET /vuelos/:id)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/vuelos/{{vuelo_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "vuelos",
+            "{{vuelo_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "10. Conectar a SSE (GET /notificaciones/stream)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "text/event-stream"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/notificaciones/stream?usuario_id=postman_user",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "notificaciones",
+            "stream"
+          ],
+          "query": [
+            {
+              "key": "usuario_id",
+              "value": "postman_user"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
