@@ -111,6 +111,39 @@
           ],
           "path": [
             "vuelos"
+          ],
+          "query": [
+            {
+              "key": "origen",
+              "value": "EZE",
+              "disabled": true
+            },
+            {
+              "key": "destino",
+              "value": "MAD",
+              "disabled": true
+            },
+            {
+              "key": "estado",
+              "value": "activo",
+              "description": "activo | agotado | expirado",
+              "disabled": true
+            },
+            {
+              "key": "min_ventana",
+              "value": "1",
+              "disabled": true
+            },
+            {
+              "key": "min_pasillo",
+              "value": "1",
+              "disabled": true
+            },
+            {
+              "key": "min_entre_asientos",
+              "value": "0",
+              "disabled": true
+            }
           ]
         }
       }
