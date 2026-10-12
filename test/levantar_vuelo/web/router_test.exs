@@ -586,11 +586,244 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["vuelo"]["id"] == historico_id
     end
 
+    test "GET /vuelos no expone compras en ningún vuelo" do
+      vuelo_id = "VUELO-SIN-COMPRAS-#{System.unique_integer([:positive])}"
+
+      conn(:post, "/vuelos", Jason.encode!(%{
+        "id" => vuelo_id,
+        "origen" => "EZE", "destino" => "MAD",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      conn(:post, "/reservas", Jason.encode!(%{
+        "vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "ventana"
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      # El vuelo agotó y pasó a histórico
+      conn = conn(:get, "/vuelos") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      todos = response["vuelos_activos"] ++ response["vuelos_historicos"]
+      assert Enum.all?(todos, fn v -> not Map.has_key?(v, "compras") end)
+    end
+
+    test "GET /vuelos/:id no expone compras" do
+      vuelo_id = "VUELO-ID-SIN-COMPRAS-#{System.unique_integer([:positive])}"
+
+      conn(:post, "/vuelos", Jason.encode!(%{
+        "id" => vuelo_id,
+        "origen" => "EZE", "destino" => "MAD",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+      assert conn.status == 200
+      vuelo = Jason.decode!(conn.resp_body)["vuelo"]
+      refute Map.has_key?(vuelo, "compras")
+    end
+
     test "GET /vuelos/:id responde 404 Not Found si no existe en memoria ni en histórico" do
       conn = conn(:get, "/vuelos/NUNCA-EXISTIO-404") |> Router.call(@opts)
       assert conn.status == 404
       response = Jason.decode!(conn.resp_body)
       assert response["error"] == "vuelo_no_encontrado"
+    end
+
+    test "GET /vuelos filtra por origen" do
+      id_match = "FILTRO-GRU-#{System.unique_integer([:positive])}"
+      id_otro = "FILTRO-MVD-#{System.unique_integer([:positive])}"
+
+      publicar = fn id, origen, destino ->
+        conn(:post, "/vuelos", Jason.encode!(%{
+          "id" => id, "origen" => origen, "destino" => destino,
+          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      publicar.(id_match, "GRU", "MVD")
+      publicar.(id_otro, "MVD", "GRU")
+
+      conn = conn(:get, "/vuelos?origen=GRU") |> Router.call(@opts)
+      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      assert id_match in ids
+      refute id_otro in ids
+    end
+
+    test "GET /vuelos filtra por destino" do
+      id_match = "FILTRO-DEST-A-#{System.unique_integer([:positive])}"
+      id_otro = "FILTRO-DEST-B-#{System.unique_integer([:positive])}"
+
+      publicar = fn id, destino ->
+        conn(:post, "/vuelos", Jason.encode!(%{
+          "id" => id, "origen" => "EZE", "destino" => destino,
+          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      publicar.(id_match, "PMI")
+      publicar.(id_otro, "NRT")
+
+      conn = conn(:get, "/vuelos?destino=PMI") |> Router.call(@opts)
+      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      assert id_match in ids
+      refute id_otro in ids
+    end
+
+    test "GET /vuelos filtra históricos por estado" do
+      id_agotado = "FILTRO-AGOT-#{System.unique_integer([:positive])}"
+      id_expirado = "FILTRO-EXPIR-#{System.unique_integer([:positive])}"
+
+      VuelosHistoricos.guardar(%{id: id_agotado, origen: "EZE", destino: "BOG", estado: :agotado, disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}})
+      VuelosHistoricos.guardar(%{id: id_expirado, origen: "EZE", destino: "BOG", estado: :expirado, disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}})
+
+      conn = conn(:get, "/vuelos?estado=agotado") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      ids_hist = Enum.map(response["vuelos_historicos"], & &1["id"])
+
+      assert id_agotado in ids_hist
+      refute id_expirado in ids_hist
+      assert response["vuelos_activos"] == []
+    end
+
+    test "GET /vuelos filtra por disponibilidad mínima de asientos" do
+      id_con_cupo = "FILTRO-CUPO-A-#{System.unique_integer([:positive])}"
+      id_sin_cupo = "FILTRO-CUPO-B-#{System.unique_integer([:positive])}"
+
+      publicar = fn id, ventana ->
+        conn(:post, "/vuelos", Jason.encode!(%{
+          "id" => id, "origen" => "EZE", "destino" => "SCQ",
+          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => ventana}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      publicar.(id_con_cupo, 3)
+      publicar.(id_sin_cupo, 1)
+
+      conn = conn(:get, "/vuelos?min_ventana=2") |> Router.call(@opts)
+      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      assert id_con_cupo in ids
+      refute id_sin_cupo in ids
+    end
+
+    test "GET /vuelos combina múltiples filtros" do
+      id_match = "FILTRO-COMB-A-#{System.unique_integer([:positive])}"
+      id_origen_mal = "FILTRO-COMB-B-#{System.unique_integer([:positive])}"
+      id_cupo_mal = "FILTRO-COMB-C-#{System.unique_integer([:positive])}"
+
+      publicar = fn id, origen, ventana ->
+        conn(:post, "/vuelos", Jason.encode!(%{
+          "id" => id, "origen" => origen, "destino" => "SYD",
+          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => ventana}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      publicar.(id_match, "EZE", 3)
+      publicar.(id_origen_mal, "GRU", 3)
+      publicar.(id_cupo_mal, "EZE", 1)
+
+      conn = conn(:get, "/vuelos?origen=EZE&destino=SYD&min_ventana=2") |> Router.call(@opts)
+      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      assert id_match in ids
+      refute id_origen_mal in ids
+      refute id_cupo_mal in ids
+    end
+
+    test "GET /vuelos ignora query params con valores inválidos" do
+      conn = conn(:get, "/vuelos?min_ventana=abc&min_pasillo=-5") |> Router.call(@opts)
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert is_list(response["vuelos_activos"])
+    end
+  end
+
+  describe "GET /vuelos/:id/reservas" do
+    setup do
+      vuelo_id = "VUELO-RESERVAS-#{System.unique_integer([:positive])}"
+
+      conn(:post, "/vuelos", Jason.encode!(%{
+        "id" => vuelo_id,
+        "origen" => "EZE",
+        "destino" => "MAD",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000,
+        "asientos" => %{"ventana" => 2, "pasillo" => 1}
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      %{vuelo_id: vuelo_id}
+    end
+
+    test "devuelve 200 con las compras del vuelo", %{vuelo_id: vuelo_id} do
+      conn(:post, "/reservas", Jason.encode!(%{
+        "vuelo_id" => vuelo_id,
+        "usuario_id" => "pasajero_1",
+        "tipo_asiento" => "ventana",
+        "idempotency_key" => "key-reservas-1"
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}/reservas") |> Router.call(@opts)
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert response["origen_datos"] == "memoria_activa"
+      assert map_size(response["vuelo"]["compras"]) == 1
+    end
+
+    test "no expone idempotencias en la respuesta", %{vuelo_id: vuelo_id} do
+      conn = conn(:get, "/vuelos/#{vuelo_id}/reservas") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response["vuelo"], "idempotencias")
+    end
+
+    test "devuelve 404 si el vuelo no existe" do
+      conn = conn(:get, "/vuelos/NUNCA-EXISTIO/reservas") |> Router.call(@opts)
+      assert conn.status == 404
+      assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_encontrado"
+    end
+
+    test "funciona con vuelo histórico (Two-Step Fallback)", %{vuelo_id: vuelo_id} do
+      # Agotar el vuelo
+      for tipo <- ["ventana", "ventana", "pasillo"] do
+        conn(:post, "/reservas", Jason.encode!(%{
+          "vuelo_id" => vuelo_id,
+          "usuario_id" => "u_#{tipo}_#{System.unique_integer([:positive])}",
+          "tipo_asiento" => tipo
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}/reservas") |> Router.call(@opts)
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert response["origen_datos"] == "historico_ets"
+      assert map_size(response["vuelo"]["compras"]) == 3
     end
   end
 

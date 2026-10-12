@@ -83,8 +83,9 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 | `POST` | `/alertas` | Registra interés de un usuario en una ruta y rango de fechas | JSON: `usuario_id`, `origen`, `destino`, `fecha_inicio`, `fecha_fin` (fechas `AAAA-MM-DD`) | `201 Created`, `400 Bad Request` |
 | `GET` | `/alertas` | Consulta todas las rutas suscritas por un usuario | Query param: `?usuario_id=...` | `200 OK`, `400 Bad Request` |
 | `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora` (`AAAA-MM-DDTHH:MM`), `asientos`, `tiempo_oferta_ms` | `201 Created`, `409 Conflict`, `400 Bad Request` |
-| `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Ninguno | `200 OK` |
+| `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Query params opcionales: `origen`, `destino`, `estado` (`activo`\|`agotado`\|`expirado`), `min_ventana`, `min_pasillo`, `min_entre_asientos` | `200 OK` |
 | `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
+| `GET` | `/vuelos/:id/reservas` | Consulta el historial de compras de un vuelo. Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
 | `POST` | `/reservas` | Compra atómica de uno o varios asientos, con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento` (un asiento) **o** `asientos` (varios, p. ej. `{"ventana": 2, "pasillo": 1}`; o lista `[{"tipo_asiento": ..., "cantidad": ...}]`). `tipo_asiento` es nulleable: `null` u omitido pide un asiento sin preferencia, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found`, `503 Service Unavailable` |
 | `GET` | `/notificaciones/stream` | Canal de streaming Server-Sent Events (SSE) | Query param: `?usuario_id=...` | `200 OK` (chunked), `400 Bad Request` |
 
@@ -383,6 +384,35 @@ curl -i -X POST http://localhost:4000/reservas \
   "error": "vuelo_finalizado",
   "motivo": "agotado",
   "mensaje": "El vuelo ya no acepta compras porque ha finalizado"
+}
+```
+
+---
+
+### 8b. Consultar el historial de compras del vuelo agotado (`GET /vuelos/:id/reservas`)
+
+Con el vuelo ya cerrado en ETS, se puede auditar el registro completo de compras:
+
+```bash
+curl http://localhost:4000/vuelos/VUE-OFERTA-10/reservas
+```
+**Respuesta esperada (`200 OK`):**
+```json
+{
+  "origen_datos": "historico_ets",
+  "vuelo": {
+    "id": "VUE-OFERTA-10",
+    "estado": "agotado",
+    "disponibles": {"ventana": 0, "pasillo": 0, "entre_asientos": 0},
+    "compras": {
+      "COMPRA-abc123": {
+        "id": "COMPRA-abc123",
+        "usuario_id": "pasajero_1",
+        "asientos": {"ventana": 1},
+        "timestamp": 1731670200000
+      }
+    }
+  }
 }
 ```
 

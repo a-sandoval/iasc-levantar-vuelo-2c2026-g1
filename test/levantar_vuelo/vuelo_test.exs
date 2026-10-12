@@ -587,6 +587,51 @@ defmodule LevantarVuelo.VueloTest do
       assert is_integer(catalogo.total_historicos)
     end
 
+    test "listar/1 sin filtros devuelve todos los vuelos" do
+      catalogo = Vuelo.listar(%{})
+      assert is_list(catalogo.vuelos_activos)
+      assert is_list(catalogo.vuelos_historicos)
+    end
+
+    test "listar/1 filtra activos por origen" do
+      id = "LISTA-FILTRO-ORIG-#{System.unique_integer([:positive])}"
+      Vuelo.publicar(%{"id" => id, "origen" => "GRU", "destino" => "EZE",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}})
+
+      catalogo = Vuelo.listar(%{origen: "GRU"})
+      ids = Enum.map(catalogo.vuelos_activos, & &1.id)
+      assert id in ids
+      assert Enum.all?(catalogo.vuelos_activos, &(&1.origen == "GRU"))
+    end
+
+    test "listar/1 filtra históricos por estado" do
+      id = "LISTA-FILTRO-EST-#{System.unique_integer([:positive])}"
+      VuelosHistoricos.guardar(%{id: id, origen: "EZE", destino: "MAD",
+        estado: :agotado, disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}})
+
+      catalogo = Vuelo.listar(%{estado: "agotado"})
+      ids = Enum.map(catalogo.vuelos_historicos, & &1.id)
+      assert id in ids
+      assert Enum.all?(catalogo.vuelos_historicos, &(to_string(&1.estado) == "agotado"))
+    end
+
+    test "listar/1 filtra por disponibilidad mínima de asientos" do
+      id_ok = "LISTA-FILTRO-CUPO-A-#{System.unique_integer([:positive])}"
+      id_no = "LISTA-FILTRO-CUPO-B-#{System.unique_integer([:positive])}"
+      Vuelo.publicar(%{"id" => id_ok, "origen" => "EZE", "destino" => "MAD",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 3}})
+      Vuelo.publicar(%{"id" => id_no, "origen" => "EZE", "destino" => "MAD",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}})
+
+      catalogo = Vuelo.listar(%{min_ventana: 2})
+      ids = Enum.map(catalogo.vuelos_activos, & &1.id)
+      assert id_ok in ids
+      refute id_no in ids
+    end
+
     test "crear_alerta/5 y listar_alertas/1" do
       usuario = "user_alert_vuelo_#{System.unique_integer([:positive])}"
       assert {:ok, res} = Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-01", "2026-11-30")

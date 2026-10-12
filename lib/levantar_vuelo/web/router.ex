@@ -13,6 +13,7 @@ defmodule LevantarVuelo.Web.Router do
 
   alias LevantarVuelo.Vuelo
   alias LevantarVuelo.Web.SseController
+  alias LevantarVuelo.Web.VueloView
 
   plug Plug.Logger
   plug Plug.Parsers,
@@ -33,7 +34,7 @@ defmodule LevantarVuelo.Web.Router do
       {:ok, estado} ->
         json_response(conn, 201, %{
           status: "vuelo_publicado",
-          vuelo: serializar(estado)
+          vuelo: VueloView.publico(estado)
         })
 
       {:error, :parametros_invalidos} ->
@@ -216,15 +217,35 @@ defmodule LevantarVuelo.Web.Router do
   end
 
   # GET /vuelos - Listado combinado del catálogo (RAM + VuelosHistoricos)
+  # Query params opcionales: origen, destino, estado, min_ventana, min_pasillo, min_entre_asientos
   get "/vuelos" do
-    catalogo = Vuelo.listar()
+    conn = fetch_query_params(conn)
+    filtros = extraer_filtros(conn.query_params)
+    catalogo = Vuelo.listar(filtros)
 
     json_response(conn, 200, %{
-      vuelos_activos: Enum.map(catalogo.vuelos_activos, &serializar/1),
-      vuelos_historicos: Enum.map(catalogo.vuelos_historicos, &serializar/1),
+      vuelos_activos: Enum.map(catalogo.vuelos_activos, &VueloView.publico/1),
+      vuelos_historicos: Enum.map(catalogo.vuelos_historicos, &VueloView.publico/1),
       total_activos: catalogo.total_activos,
       total_historicos: catalogo.total_historicos
     })
+  end
+
+  # GET /vuelos/:id/reservas - Detalle completo con compras
+  get "/vuelos/:id/reservas" do
+    case Vuelo.obtener(id) do
+      {:ok, origen_datos, vuelo} ->
+        json_response(conn, 200, %{
+          origen_datos: to_string(origen_datos),
+          vuelo: VueloView.completo(vuelo)
+        })
+
+      {:error, :vuelo_no_encontrado} ->
+        json_response(conn, 404, %{
+          error: "vuelo_no_encontrado",
+          mensaje: "El identificador no corresponde a ningún vuelo activo ni histórico"
+        })
+    end
   end
 
   # GET /vuelos/:id - Two-Step Fallback
@@ -233,7 +254,7 @@ defmodule LevantarVuelo.Web.Router do
       {:ok, origen_datos, vuelo} ->
         json_response(conn, 200, %{
           origen_datos: to_string(origen_datos),
-          vuelo: serializar(vuelo)
+          vuelo: VueloView.publico(vuelo)
         })
 
       {:error, :vuelo_no_encontrado} ->
@@ -281,19 +302,24 @@ defmodule LevantarVuelo.Web.Router do
     end
   end
 
-  defp serializar(data) when is_struct(data) do
-    data
-    |> Map.from_struct()
-    |> Map.delete(:idempotencias)
-    |> serializar()
+  defp extraer_filtros(params) do
+    %{
+      origen: params["origen"],
+      destino: params["destino"],
+      estado: params["estado"],
+      min_ventana: parse_entero(params["min_ventana"]),
+      min_pasillo: parse_entero(params["min_pasillo"]),
+      min_entre_asientos: parse_entero(params["min_entre_asientos"])
+    }
   end
 
-  defp serializar(data) when is_map(data) do
-    data
-    |> Map.delete("idempotencias")
-    |> Map.delete(:idempotencias)
-    |> Map.new(fn {k, v} -> {to_string(k), serializar(v)} end)
+  defp parse_entero(nil), do: nil
+
+  defp parse_entero(valor) do
+    case Integer.parse(valor) do
+      {n, ""} when n >= 0 -> n
+      _ -> nil
+    end
   end
 
-  defp serializar(data), do: data
 end
