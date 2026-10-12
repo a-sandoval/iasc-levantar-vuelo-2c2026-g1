@@ -21,3 +21,12 @@ levantar_vuelo-*.tar
 
 # Temporary files, for example, from tests.
 /tmp/
+
+# WAL y snapshots de Raft (:ra) generados al correr en dev (RA_DATA_DIR, default ./data/ra).
+/data/
+
+# Artefactos del language server de Elixir.
+/.elixir_ls/
+
+# Variables de entorno locales (cookies, secretos).
+.env

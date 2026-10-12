@@ -11,8 +11,12 @@ defmodule LevantarVuelo.VuelosSupervisor do
 
   @doc """
   Inicia dinámicamente un nuevo proceso Vuelo bajo supervisión.
+
+  Marca los `attrs` con una `:instancia` única: si el actor falla y el supervisor lo reinicia,
+  esa marca le permite recuperar su último estado respaldado en lugar de volver al inicial.
   """
   def iniciar_vuelo(attrs) do
+    attrs = Map.put(attrs, :instancia, make_ref())
     DynamicSupervisor.start_child(__MODULE__, {LevantarVuelo.Vuelo, attrs})
   end
 

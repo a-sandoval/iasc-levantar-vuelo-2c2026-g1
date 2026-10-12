@@ -42,6 +42,11 @@ defmodule LevantarVuelo.Web.SseDispatcher do
     suscriptores =
       Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino, vuelo.fecha_hora)
 
+    timestamp = System.system_time(:millisecond)
+
+    # El aviso de publicación deja de tener sentido cuando termina la oferta
+    expira_en = timestamp + (vuelo.tiempo_oferta_ms || 0) + Notificaciones.retencion_ms()
+
     for usuario_id <- suscriptores do
       notif = %{
         id: "notif_pub_#{vuelo.id}_#{usuario_id}",
@@ -54,7 +59,8 @@ defmodule LevantarVuelo.Web.SseDispatcher do
         fecha_hora: vuelo.fecha_hora,
         tiempo_oferta_ms: vuelo.tiempo_oferta_ms,
         disponibles: vuelo.disponibles,
-        timestamp: System.system_time(:millisecond)
+        timestamp: timestamp,
+        expira_en: expira_en
       }
 
       Notificaciones.registrar_recibida(notif)
@@ -87,6 +93,11 @@ defmodule LevantarVuelo.Web.SseDispatcher do
     destinatarios =
       Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino, vuelo.fecha_hora)
 
+    timestamp = System.system_time(:millisecond)
+
+    # El aviso de cierre se conserva un margen para quien se reconecta poco después
+    expira_en = timestamp + Notificaciones.retencion_ms()
+
     for usuario_id <- destinatarios do
       notif = %{
         id: "notif_cierre_#{vuelo.id}_#{motivo}_#{usuario_id}",
@@ -98,7 +109,8 @@ defmodule LevantarVuelo.Web.SseDispatcher do
         destino: vuelo.destino,
         tipo_avion: vuelo.tipo_avion,
         fecha_hora: vuelo.fecha_hora,
-        timestamp: System.system_time(:millisecond)
+        timestamp: timestamp,
+        expira_en: expira_en
       }
 
       Notificaciones.registrar_recibida(notif)

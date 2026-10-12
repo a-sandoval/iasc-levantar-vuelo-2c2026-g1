@@ -82,6 +82,35 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
       assert %{origen: "EZE", destino: "MAD", fecha_inicio: "2026-12-01", fecha_fin: "2026-12-31"} in alertas
     end
 
+    test "limpiar_vencidas elimina solo las alertas cuyo rango de fechas ya terminó" do
+      usuario = "user_gc_alertas_#{System.unique_integer([:positive])}"
+      hoy = ~D[2030-06-15]
+
+      # Terminó hace más de un día: vencida
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-06-01", "2030-06-13")
+      # Terminó ayer: todavía dentro del margen de un día
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-06-01", "2030-06-14")
+      # Termina hoy y en el futuro: vigentes
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-06-15", "2030-06-15")
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-07-01", "2030-07-31")
+
+      # Con una fecha anterior a todas no se elimina nada de este usuario
+      Suscripciones.limpiar_vencidas(~D[2030-01-01])
+      assert length(Suscripciones.listar_por_usuario(usuario)) == 4
+
+      assert Suscripciones.limpiar_vencidas(hoy) >= 1
+
+      fines = Suscripciones.listar_por_usuario(usuario) |> Enum.map(& &1.fecha_fin) |> Enum.sort()
+      assert fines == ["2030-06-14", "2030-06-15", "2030-07-31"]
+
+      # La alerta vencida ya no recibe avisos; las vigentes sí
+      assert usuario in Suscripciones.buscar_suscriptores("GCA", "GCB", "2030-06-15T10:00")
+      assert Suscripciones.buscar_suscriptores("GCA", "GCB", "2030-06-10T10:00") == [usuario]
+
+      Suscripciones.limpiar_vencidas(~D[2030-06-16])
+      assert Suscripciones.buscar_suscriptores("GCA", "GCB", "2030-06-10T10:00") == []
+    end
+
     test "la creación de alertas es idempotente (no duplica suscripciones idénticas en el G-Set)" do
       usuario = "user_idem_#{System.unique_integer([:positive])}"
       Suscripciones.guardar(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")
@@ -121,6 +150,72 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
       refute "notif-2" in ids_pendientes
       assert "notif-3" in ids_pendientes
       assert length(pendientes_despues) == 2
+    end
+
+    test "las notificaciones vencidas no se entregan y la limpieza las elimina junto con sus marcas de leída" do
+      usuario = "user_gc_#{System.unique_integer([:positive])}"
+      ahora = System.system_time(:millisecond)
+
+      vigente = %{id: "gc-vigente-#{usuario}", usuario_id: usuario, expira_en: ahora + 60_000}
+      vencida = %{id: "gc-vencida-#{usuario}", usuario_id: usuario, expira_en: ahora - 1}
+      vencida_leida = %{id: "gc-vencida-leida-#{usuario}", usuario_id: usuario, expira_en: ahora - 1}
+
+      for notif <- [vigente, vencida, vencida_leida], do: Notificaciones.registrar_recibida(notif)
+      Notificaciones.marcar_leida(vencida_leida.id, usuario)
+
+      # Aún sin limpiar, las vencidas ya no figuran como pendientes
+      assert Notificaciones.obtener_pendientes(usuario) == [vigente]
+
+      filas = fn tabla, id -> length(:ets.lookup(tabla, id)) end
+      assert filas.(:notificaciones_recibidas, vencida.id) == 1
+      assert filas.(:notificaciones_leidas, vencida_leida.id) == 1
+
+      eliminadas = Notificaciones.limpiar_vencidas()
+      assert eliminadas.recibidas >= 2
+      assert eliminadas.leidas >= 1
+
+      assert filas.(:notificaciones_recibidas, vencida.id) == 0
+      assert filas.(:notificaciones_recibidas, vencida_leida.id) == 0
+      assert filas.(:notificaciones_leidas, vencida_leida.id) == 0
+      assert filas.(:notificaciones_recibidas, vigente.id) == 1
+      assert Notificaciones.obtener_pendientes(usuario) == [vigente]
+    end
+
+    test "una notificación leída no reaparece si se vuelve a registrar antes de vencer (2P-Set)" do
+      usuario = "user_gc_2p_#{System.unique_integer([:positive])}"
+      notif = %{id: "gc-2p-#{usuario}", usuario_id: usuario, expira_en: System.system_time(:millisecond) + 60_000}
+
+      Notificaciones.registrar_recibida(notif)
+      Notificaciones.marcar_leida(notif.id, usuario)
+
+      # La limpieza no toca entradas vigentes: la marca de leída sigue protegiendo
+      Notificaciones.limpiar_vencidas()
+      Notificaciones.registrar_recibida(notif)
+      assert Notificaciones.obtener_pendientes(usuario) == []
+    end
+
+    test "sin expira_en, una notificación vence pasado el tiempo de retención" do
+      usuario = "user_gc_ret_#{System.unique_integer([:positive])}"
+      Notificaciones.registrar_recibida(%{id: "gc-ret-#{usuario}", usuario_id: usuario})
+
+      ahora = System.system_time(:millisecond)
+      retencion = Notificaciones.retencion_ms()
+
+      assert length(Notificaciones.obtener_pendientes(usuario, ahora + retencion - 1_000)) == 1
+      assert Notificaciones.obtener_pendientes(usuario, ahora + retencion + 1_000) == []
+    end
+
+    test "devuelve las pendientes en el orden en que fueron registradas" do
+      usuario = "user_orden_#{System.unique_integer([:positive])}"
+
+      # IDs en orden alfabético inverso al de registro
+      for id <- ["notif_pub_z", "notif_cierre_m", "notif_a"] do
+        Notificaciones.registrar_recibida(%{id: "#{id}_#{usuario}", usuario_id: usuario})
+      end
+
+      ids = Notificaciones.obtener_pendientes(usuario) |> Enum.map(& &1.id)
+
+      assert ids == ["notif_pub_z_#{usuario}", "notif_cierre_m_#{usuario}", "notif_a_#{usuario}"]
     end
   end
 end

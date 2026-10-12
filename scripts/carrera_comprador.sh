@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Comprador para la prueba de concurrencia: espera a que se publique el vuelo y repite
+# su pedido sin parar hasta que el vuelo cierra o ya no queda nada de lo que busca.
+#
+# Uso: ./scripts/carrera_comprador.sh NOMBRE VUELO_ID [PEDIDO] [HOST]
+#
+#   PEDIDO: qué asientos pide en cada compra (por defecto 1).
+#     - Un número N: N asientos sin preferencia de tipo.
+#     - Una lista tipo:cantidad separada por comas, con los tipos ventana, pasillo,
+#       entre_asientos y cualquiera (sin preferencia). Ejemplos:
+#         ventana:2,pasillo:1        2 ventanas y 1 pasillo
+#         ventana:1,cualquiera:2     1 ventana y 2 de cualquier tipo
+#       En el pedido HTTP, "cualquiera" viaja como tipo_asiento null.
+#
+# Cada pedido es todo o nada. Si no alcanza el cupo, el servidor lo rechaza informando lo
+# disponible y el comprador achica su pedido a lo que queda ("elegir otra selección").
+#
+# Abrir una consola por comprador y después publicar con carrera_publicar.sh.
+
+USO="Uso: carrera_comprador.sh NOMBRE VUELO_ID [PEDIDO] [HOST]"
+NOMBRE="${1:?$USO}"
+VUELO_ID="${2:?$USO}"
+PEDIDO="${3:-1}"
+HOST="${4:-http://localhost:4000}"
+
+TIPOS="ventana pasillo entre_asientos"
+declare -A pide=([ventana]=0 [pasillo]=0 [entre_asientos]=0 [null]=0)
+
+# --- Interpretar el pedido ---
+case "$PEDIDO" in
+  *[!0-9]*)
+    IFS=',' read -ra items <<< "$PEDIDO"
+    for item in "${items[@]}"; do
+      tipo="${item%%:*}"
+      cantidad="${item##*:}"
+      case "$tipo" in
+        ventana | pasillo | entre_asientos) ;;
+        cualquiera | null) tipo="null" ;;
+        *) echo "Tipo de asiento desconocido: '$tipo'. $USO"; exit 1 ;;
+      esac
+      case "$cantidad" in
+        '' | *[!0-9]*) echo "Cantidad inválida en '$item'. $USO"; exit 1 ;;
+      esac
+      pide[$tipo]=$((pide[$tipo] + cantidad))
+    done
+    ;;
+  *)
+    pide[null]=$PEDIDO
+    ;;
+esac
+
+total_pedido() {
+  echo $((pide[ventana] + pide[pasillo] + pide[entre_asientos] + pide[null]))
+}
+
+describir_pedido() {
+  local partes=""
+  for tipo in $TIPOS; do
+    if [ "${pide[$tipo]}" -gt 0 ]; then partes="$partes${partes:+,}$tipo:${pide[$tipo]}"; fi
+  done
+  if [ "${pide[null]}" -gt 0 ]; then partes="$partes${partes:+,}cualquiera:${pide[null]}"; fi
+  echo "$partes"
+}
+
+# Lista JSON de ítems {tipo_asiento, cantidad}; "cualquiera" se envía como tipo_asiento null
+pedido_json() {
+  local partes=""
+  for tipo in $TIPOS; do
+    if [ "${pide[$tipo]}" -gt 0 ]; then
+      partes="$partes${partes:+, }{\"tipo_asiento\": \"$tipo\", \"cantidad\": ${pide[$tipo]}}"
+    fi
+  done
+  if [ "${pide[null]}" -gt 0 ]; then
+    partes="$partes${partes:+, }{\"tipo_asiento\": null, \"cantidad\": ${pide[null]}}"
+  fi
+  echo "[$partes]"
+}
+
+# Cupo de un tipo según el campo "disponibles" de una respuesta 409
+disponible() {
+  echo "$1" | grep -o '"disponibles":{[^}]*}' | grep -o "\"$2\":[0-9]*" | grep -o '[0-9]*$'
+}
+
+if [ "$(total_pedido)" -eq 0 ]; then
+  echo "El pedido tiene que incluir al menos un asiento. $USO"
+  exit 1
+fi
+
+echo "[$NOMBRE] Esperando a que se publique el vuelo $VUELO_ID en $HOST (pedido: $(describir_pedido)) ..."
+until curl -s "$HOST/vuelos/$VUELO_ID" | grep -q '"origen_datos":"memoria_activa"'; do
+  sleep 0.05
+done
+
+echo "[$NOMBRE] Vuelo publicado: comprando"
+pedidos=0
+asientos=0
+rechazados=0
+motivo="El vuelo cerró"
+
+while true; do
+  respuesta=$(curl -s -w "\n%{http_code}" -X POST "$HOST/reservas" \
+    -H "Content-Type: application/json" \
+    -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"$NOMBRE\", \"asientos\": $(pedido_json)}")
+
+  codigo="${respuesta##*$'\n'}"
+  cuerpo="${respuesta%$'\n'*}"
+
+  case "$codigo" in
+    200)
+      pedidos=$((pedidos + 1))
+      asientos=$((asientos + $(total_pedido)))
+      ;;
+    409)
+      # No alcanza el cupo para el pedido completo: no se compró ninguno. Se achica el
+      # pedido a lo disponible: primero los tipos elegidos, y lo que sobre para "cualquiera".
+      rechazados=$((rechazados + 1))
+      anterior="$(describir_pedido)"
+      libres=0
+      for tipo in $TIPOS; do
+        quedan=$(disponible "$cuerpo" "$tipo")
+        quedan=${quedan:-0}
+        if [ "${pide[$tipo]}" -gt "$quedan" ]; then pide[$tipo]=$quedan; fi
+        libres=$((libres + quedan - pide[$tipo]))
+      done
+      if [ "${pide[null]}" -gt "$libres" ]; then pide[null]=$libres; fi
+
+      if [ "$(total_pedido)" -eq 0 ]; then
+        echo "[$NOMBRE] Rechazado $anterior: ya no queda cupo de lo que busca"
+        motivo="Se quedó sin opciones"
+        break
+      fi
+      echo "[$NOMBRE] Rechazado $anterior por falta de cupo; ahora pide $(describir_pedido)"
+      ;;
+    410)
+      break
+      ;;
+    *)
+      echo "[$NOMBRE] Respuesta inesperada: HTTP $codigo $cuerpo"
+      motivo="Cortó por un error"
+      break
+      ;;
+  esac
+done
+
+echo "[$NOMBRE] $motivo. Asientos comprados: $asientos en $pedidos pedidos (pedidos rechazados por falta de cupo: $rechazados)"

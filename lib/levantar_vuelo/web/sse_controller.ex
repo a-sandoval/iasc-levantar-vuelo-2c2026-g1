@@ -6,7 +6,8 @@ defmodule LevantarVuelo.Web.SseController do
   1. Fase PUSH (Suscripción primero): Registra el proceso en `LevantarVuelo.SseRegistry`
      antes de drenar datos para no perder ningún evento que ocurra concurrentemente.
   2. Fase PULL (Catch-up Inicial): Recupera notificaciones pendientes desde
-     el 2P-Set en `Notificaciones`, las envía en el stream y las marca como leídas.
+     el 2P-Set en `Notificaciones`, las envía en el stream y marca como leída cada una
+     recién después de escribirla. Si el cliente se desconecta, el resto queda pendiente.
   3. Bucle en vivo: Atiende eventos en tiempo real deduplicando con los ya entregados
      durante la fase de catch-up.
   """
@@ -30,19 +31,33 @@ defmodule LevantarVuelo.Web.SseController do
     # 2. Fase PULL: Catch-up inicial de eventos generados mientras estuvo desconectado
     pendientes = Notificaciones.obtener_pendientes(usr)
 
-    {conn, enviados} =
-      Enum.reduce(pendientes, {conn, MapSet.new()}, fn notif, {c, acc} ->
-        Notificaciones.marcar_leida(notif.id, usr)
-        payload = "data: " <> Jason.encode!(notif) <> "\n\n"
-
-        case chunk(c, payload) do
-          {:ok, new_c} -> {new_c, MapSet.put(acc, notif.id)}
-          {:error, _} -> {c, acc}
+    catch_up =
+      Enum.reduce_while(pendientes, {:ok, conn, MapSet.new()}, fn notif, {:ok, c, acc} ->
+        case enviar(c, notif, usr) do
+          {:ok, new_c} -> {:cont, {:ok, new_c, MapSet.put(acc, notif.id)}}
+          {:error, _reason} -> {:halt, {:error, c}}
         end
       end)
 
-    # 3. Sostiene el stream abierto despachando eventos conforme llegan
-    loop_stream(conn, usr, enviados)
+    case catch_up do
+      {:ok, conn, enviados} ->
+        # 3. Sostiene el stream abierto despachando eventos conforme llegan
+        loop_stream(conn, usr, enviados)
+
+      {:error, conn} ->
+        # El cliente se desconectó: lo no enviado sigue pendiente para la próxima conexión
+        conn
+    end
+  end
+
+  # Una notificación se marca como leída recién cuando se pudo escribir en el stream.
+  defp enviar(conn, notif, usuario_id) do
+    payload = "data: " <> Jason.encode!(notif) <> "\n\n"
+
+    with {:ok, new_conn} <- chunk(conn, payload) do
+      Notificaciones.marcar_leida(notif.id, usuario_id)
+      {:ok, new_conn}
+    end
   end
 
   defp loop_stream(conn, usuario_id, enviados) do
@@ -52,10 +67,7 @@ defmodule LevantarVuelo.Web.SseController do
           # Deduplicación: ya fue entregado en la fase de catch-up inicial
           loop_stream(conn, usuario_id, enviados)
         else
-          Notificaciones.marcar_leida(notif.id, usuario_id)
-          payload = "data: " <> Jason.encode!(notif) <> "\n\n"
-
-          case chunk(conn, payload) do
+          case enviar(conn, notif, usuario_id) do
             {:ok, new_conn} ->
               loop_stream(new_conn, usuario_id, MapSet.put(enviados, notif.id))
 

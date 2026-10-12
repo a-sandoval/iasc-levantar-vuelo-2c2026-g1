@@ -54,6 +54,27 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["error"] == "parametros_invalidos"
     end
 
+    test "rechaza con 400 Bad Request si una fecha no es válida" do
+      conn =
+        conn(
+          :post,
+          "/alertas",
+          Jason.encode!(%{
+            "usuario_id" => "user_api_fecha",
+            "origen" => "EZE",
+            "destino" => "MAD",
+            "fecha_inicio" => "2026-11-01",
+            "fecha_fin" => "2026-11-31"
+          })
+        )
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["error"] == "fecha_invalida"
+      assert Suscripciones.listar_por_usuario("user_api_fecha") == []
+    end
+
     test "rechaza con 400 Bad Request si faltan fechas" do
       conn =
         conn(
@@ -163,6 +184,42 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert String.starts_with?(response["vuelo"]["id"], "VUE-")
     end
 
+    test "falla con 400 Bad Request si fecha_hora no es una fecha y horario válidos" do
+      conn =
+        conn(:post, "/vuelos", Jason.encode!(%{
+            "origen" => "EZE",
+            "destino" => "COR",
+            "tipo_avion" => "Airbus 320",
+            "fecha_hora" => "15/11/2026 14:30",
+            "tiempo_oferta_ms" => 120_000,
+            "asientos" => %{"ventana" => 1}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["error"] == "fecha_invalida"
+    end
+
+    test "falla con 400 Bad Request si los asientos no son cantidades enteras válidas" do
+      for asientos <- [%{"ventana" => "5"}, %{"ventana" => 1.5}, %{"ventana" => 0}, %{"primera" => 2}] do
+        conn =
+          conn(:post, "/vuelos", Jason.encode!(%{
+              "origen" => "EZE",
+              "destino" => "COR",
+              "tipo_avion" => "Airbus 320",
+              "fecha_hora" => "2026-11-15T14:30",
+              "tiempo_oferta_ms" => 120_000,
+              "asientos" => asientos
+          }))
+          |> put_req_header("content-type", "application/json")
+          |> Router.call(@opts)
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == "parametros_invalidos"
+      end
+    end
+
     test "falla con 400 Bad Request si falta algún campo obligatorio" do
       conn =
         conn(:post, "/vuelos", Jason.encode!(%{
@@ -213,7 +270,8 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert conn.status == 200
       response = Jason.decode!(conn.resp_body)
       assert response["status"] == "confirmada"
-      assert response["compra"]["tipo_asiento"] == "ventana"
+      assert response["compra"]["asientos"] == %{"ventana" => 1}
+      refute Map.has_key?(response["compra"], "tipo_asiento")
       assert response["compra"]["timestamp"] > 0
     end
 
@@ -263,6 +321,191 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert conn_conflicto.status == 409
       resp = Jason.decode!(conn_conflicto.resp_body)
       assert resp["error"] == "sin_cupo_del_tipo"
+    end
+
+    test "compra varios asientos de tipos distintos en un solo pedido", %{vuelo_id: vuelo_id} do
+      conn =
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "familia",
+            "asientos" => %{"ventana" => 1, "pasillo" => 1},
+            "idempotency_key" => "key-familia"
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert response["status"] == "confirmada"
+      assert response["compra"]["asientos"] == %{"ventana" => 1, "pasillo" => 1}
+
+      # Eran los dos últimos asientos: el vuelo cerró
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      assert response["origen_datos"] == "historico_ets"
+      assert response["vuelo"]["estado"] == "agotado"
+    end
+
+    test "con tipo_asiento null asigna los asientos que queden e informa cuáles tocaron", %{vuelo_id: vuelo_id} do
+      comprar = fn payload ->
+        conn(:post, "/reservas", Jason.encode!(Map.merge(%{"vuelo_id" => vuelo_id, "usuario_id" => "indeciso"}, payload)))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      # Pide más asientos de los que quedan en total: no compra nada
+      conn = comprar.(%{"asientos" => [%{"tipo_asiento" => nil, "cantidad" => 3}]})
+      assert conn.status == 409
+      assert Jason.decode!(conn.resp_body)["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+
+      conn = comprar.(%{"tipo_asiento" => nil})
+      assert conn.status == 200
+      compra = Jason.decode!(conn.resp_body)["compra"]
+      assert compra["solicitado"] == [%{"tipo_asiento" => nil, "cantidad" => 1}]
+      assert compra["asientos"] == %{"pasillo" => 1}
+
+      # Sin tipo_asiento ni asientos también es un asiento sin preferencia
+      conn = comprar.(%{})
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body)["compra"]["asientos"] == %{"ventana" => 1}
+    end
+
+    test "responde 409 Conflict sin comprar nada si falta cupo de alguno de los tipos", %{vuelo_id: vuelo_id} do
+      conn =
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "familia",
+            "asientos" => %{"ventana" => 2, "pasillo" => 1}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 409
+      response = Jason.decode!(conn.resp_body)
+      assert response["error"] == "sin_cupo_del_tipo"
+      assert response["solicitado"] == [
+               %{"tipo_asiento" => "ventana", "cantidad" => 2},
+               %{"tipo_asiento" => "pasillo", "cantidad" => 1}
+             ]
+      assert response["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+    end
+
+    test "responde 400 Bad Request ante una selección de asientos mal formada", %{vuelo_id: vuelo_id} do
+      casos = [
+        {%{"asientos" => %{}}, "asientos_invalidos"},
+        {%{"asientos" => %{"ventana" => 0}}, "asientos_invalidos"},
+        {%{"asientos" => %{"ventana" => "2"}}, "asientos_invalidos"},
+                {%{"asientos" => %{"business" => 1}}, "tipo_asiento_invalido"},
+        {%{"tipo_asiento" => "cualquiera"}, "tipo_asiento_invalido"},
+        {%{"asientos" => [%{"tipo_asiento" => "ventana", "cantidad" => 0}]}, "asientos_invalidos"},
+        {%{"asientos" => ["ventana"]}, "asientos_invalidos"},
+        {%{"asientos" => %{"ventana" => 1}, "tipo_asiento" => "pasillo"}, "asientos_invalidos"}
+      ]
+
+      for {seleccion, error} <- casos do
+        payload = Map.merge(%{"vuelo_id" => vuelo_id, "usuario_id" => "u1"}, seleccion)
+
+        conn =
+          conn(:post, "/reservas", Jason.encode!(payload))
+          |> put_req_header("content-type", "application/json")
+          |> Router.call(@opts)
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == error
+      end
+    end
+
+    test "responde 400 Bad Request ante tipos de dato o tipo de asiento inválidos", %{vuelo_id: vuelo_id} do
+      casos = [
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => %{"a" => 1}, "tipo_asiento" => "ventana"}, "parametros_invalidos"},
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => 7, "tipo_asiento" => "ventana"}, "parametros_invalidos"},
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "business"}, "tipo_asiento_invalido"}
+      ]
+
+      for {payload, error} <- casos do
+        conn =
+          conn(:post, "/reservas", Jason.encode!(payload))
+          |> put_req_header("content-type", "application/json")
+          |> Router.call(@opts)
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == error
+      end
+
+      # El vuelo sigue intacto
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+      vuelo = Jason.decode!(conn.resp_body)["vuelo"]
+      assert vuelo["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+    end
+
+    test "responde 409 Conflict si otro usuario reutiliza una idempotency_key", %{vuelo_id: vuelo_id} do
+      comprar = fn usuario ->
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => usuario,
+            "tipo_asiento" => "pasillo",
+            "idempotency_key" => "clave-compartida"
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      assert comprar.("ana").status == 200
+
+      conn = comprar.("lucia")
+      assert conn.status == 409
+      assert Jason.decode!(conn.resp_body)["error"] == "idempotency_key_en_conflicto"
+    end
+
+    test "un reintento idempotente tras el cierre del vuelo responde 200 con la compra original", %{vuelo_id: vuelo_id} do
+      comprar = fn usuario, tipo, key ->
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => usuario,
+            "tipo_asiento" => tipo,
+            "idempotency_key" => key
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      assert comprar.("u1", "ventana", "k-u1").status == 200
+      ultima = comprar.("u2", "pasillo", "k-u2")
+      assert ultima.status == 200
+
+      reintento = comprar.("u2", "pasillo", "k-u2")
+      assert reintento.status == 200
+      assert Jason.decode!(reintento.resp_body) == Jason.decode!(ultima.resp_body)
+    end
+
+    test "responde 503 Service Unavailable si el actor del vuelo se cae durante la compra" do
+      vuelo_id = "VUELO-CAIDO-#{System.unique_integer([:positive])}"
+      test_pid = self()
+
+      # Proceso que se hace pasar por el actor del vuelo y falla al recibir la compra
+      spawn(fn ->
+        :pg.join(:pg, {:vuelo, vuelo_id}, self())
+        send(test_pid, :actor_registrado)
+
+        receive do
+          {:"$gen_call", _from, _mensaje} -> exit(:falla_simulada)
+        end
+      end)
+
+      assert_receive :actor_registrado, 1000
+
+      conn =
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "u1",
+            "tipo_asiento" => "ventana",
+            "idempotency_key" => "k-503"
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 503
+      assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_disponible"
     end
 
     test "Two-Step Fallback en POST /reservas responde 410 Gone si el vuelo ya cerró y está en histórico", %{vuelo_id: vuelo_id} do

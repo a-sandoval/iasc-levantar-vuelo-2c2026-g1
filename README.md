@@ -1,6 +1,6 @@
 # Levantar Vuelo — Plataforma Distribuida de Pasajes en Tiempo Real
 
-> **Trabajo Práctico de Arquitecturas Concurrentes y Distribuidas (IASC)**  
+> **Trabajo Práctico de Implementación de Arquitecturas de Software Concurrentes (IASC)**  
 > **2C 2026 — Grupo 1**  
 > Implementado en **Elixir / OTP 27** sobre la máquina virtual BEAM.
 
@@ -80,12 +80,12 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 
 | Método | Endpoint | Descripción | Parámetros / Body | Códigos HTTP |
 | :--- | :--- | :--- | :--- | :--- |
-| `POST` | `/alertas` | Registra interés de un usuario en una ruta y rango de fechas | JSON: `usuario_id`, `origen`, `destino`, `fecha_inicio`, `fecha_fin` | `201 Created`, `400 Bad Request` |
+| `POST` | `/alertas` | Registra interés de un usuario en una ruta y rango de fechas | JSON: `usuario_id`, `origen`, `destino`, `fecha_inicio`, `fecha_fin` (fechas `AAAA-MM-DD`) | `201 Created`, `400 Bad Request` |
 | `GET` | `/alertas` | Consulta todas las rutas suscritas por un usuario | Query param: `?usuario_id=...` | `200 OK`, `400 Bad Request` |
-| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `409 Conflict`, `400 Bad Request` |
+| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora` (`AAAA-MM-DDTHH:MM`), `asientos`, `tiempo_oferta_ms` | `201 Created`, `409 Conflict`, `400 Bad Request` |
 | `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Ninguno | `200 OK` |
 | `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
-| `POST` | `/reservas` | Compra atómica con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento`, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found` |
+| `POST` | `/reservas` | Compra atómica de uno o varios asientos, con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento` (un asiento) **o** `asientos` (varios, p. ej. `{"ventana": 2, "pasillo": 1}`; o lista `[{"tipo_asiento": ..., "cantidad": ...}]`). `tipo_asiento` es nulleable: `null` u omitido pide un asiento sin preferencia, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found`, `503 Service Unavailable` |
 | `GET` | `/notificaciones/stream` | Canal de streaming Server-Sent Events (SSE) | Query param: `?usuario_id=...` | `200 OK` (chunked), `400 Bad Request` |
 
 ---
@@ -233,11 +233,55 @@ curl -X POST http://localhost:4000/reservas \
     "id": "k-carlos-1",
     "usuario_id": "carlos",
     "vuelo_id": "VUE-OFERTA-10",
-    "tipo_asiento": "ventana",
+    "asientos": {"ventana": 1},
+    "solicitado": [{"tipo_asiento": "ventana", "cantidad": 1}],
     "timestamp": 1775775939000
   }
 }
 ```
+
+---
+
+### 5b. Compra de varios asientos en un solo pedido
+En lugar de `tipo_asiento` se puede enviar `asientos` con la cantidad por tipo. La compra es atómica: se confirman todos los asientos pedidos o ninguno.
+```bash
+curl -i -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "familia",
+    "asientos": {"ventana": 1, "pasillo": 1},
+    "idempotency_key": "k-familia-1"
+  }'
+```
+Si hay cupo para todo, responde `200 OK` con `"asientos": {"ventana": 1, "pasillo": 1}` dentro de `compra`. En este recorrido la ventana ya fue vendida en el paso 5, así que responde `409 Conflict` sin comprar nada e informa el cupo vigente para elegir otra selección:
+```json
+{
+  "error": "sin_cupo_del_tipo",
+  "solicitado": [{"tipo_asiento": "ventana", "cantidad": 1}, {"tipo_asiento": "pasillo", "cantidad": 1}],
+  "disponibles": {"ventana": 0, "pasillo": 1, "entre_asientos": 0},
+  "mensaje": "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
+}
+```
+
+---
+
+### 5c. Compra sin preferencia de asiento (`tipo_asiento` nulo)
+`tipo_asiento` es nulleable: quien no tiene preferencia envía `"tipo_asiento": null` (o lo omite). Para combinarlo con tipos elegidos, `asientos` admite una lista de ítems con `tipo_asiento` y `cantidad`, por ejemplo `"asientos": [{"tipo_asiento": "ventana", "cantidad": 1}, {"tipo_asiento": null, "cantidad": 2}]`. El vuelo reserva primero los tipos elegidos y asigna los asientos sin preferencia del cupo que quede, empezando por `entre_asientos`, después `pasillo` y por último `ventana`. La respuesta informa en `asientos` los tipos realmente asignados y en `solicitado` el pedido original:
+```json
+{
+  "status": "confirmada",
+  "compra": {
+    "id": "k-indeciso-1",
+    "usuario_id": "indeciso",
+    "vuelo_id": "VUE-OFERTA-10",
+    "solicitado": [{"tipo_asiento": null, "cantidad": 1}],
+    "asientos": {"pasillo": 1},
+    "timestamp": 1775775939000
+  }
+}
+```
+*(No está incluido en el recorrido numerado: con este vuelo se llevaría el pasillo del paso 8.)*
 
 ---
 
@@ -261,7 +305,8 @@ curl -X POST http://localhost:4000/reservas \
     "id": "k-carlos-1",
     "usuario_id": "carlos",
     "vuelo_id": "VUE-OFERTA-10",
-    "tipo_asiento": "ventana",
+    "asientos": {"ventana": 1},
+    "solicitado": [{"tipo_asiento": "ventana", "cantidad": 1}],
     "timestamp": 1775775939000
   }
 }
@@ -284,8 +329,9 @@ curl -i -X POST http://localhost:4000/reservas \
 ```json
 {
   "error": "sin_cupo_del_tipo",
-  "tipo_asiento": "ventana",
-  "mensaje": "No quedan asientos disponibles del tipo solicitado"
+  "solicitado": [{"tipo_asiento": "ventana", "cantidad": 1}],
+  "disponibles": {"ventana": 0, "pasillo": 1, "entre_asientos": 0},
+  "mensaje": "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
 }
 ```
 
@@ -366,6 +412,7 @@ Disponés de 3 vías adicionales para validar la solución completa:
    # O especificando URL alternativa:
    ./scripts/smoke_test.sh http://localhost:4000
    ```
+   También hay una prueba de concurrencia con varios compradores en consolas distintas (`carrera_publicar.sh` y `carrera_comprador.sh`). El uso de todos los scripts está en [`scripts/README.md`](./scripts/README.md).
 2. **Colección de Postman:**
    Importar el archivo [`levantar_vuelo.postman_collection.json`](./levantar_vuelo.postman_collection.json) (v2.1). Cuenta con todas las peticiones numeradas en secuencia, cuerpos en formato `JSON` nativo y variables parametrizadas (`{{base_url}}`, `{{vuelo_id}}`).
 3. **Cliente REST de VS Code / IDE:**
