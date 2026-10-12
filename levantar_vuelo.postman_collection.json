@@ -166,24 +166,6 @@
       }
     },
     {
-      "name": "4b. Consultar Reservas de Vuelo (GET /vuelos/:id/reservas)",
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": {
-          "raw": "{{base_url}}/vuelos/{{vuelo_id}}/reservas",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "vuelos",
-            "{{vuelo_id}}",
-            "reservas"
-          ]
-        }
-      }
-    },
-    {
       "name": "5. Comprar Asiento Ventana (POST /reservas)",
       "request": {
         "method": "POST",
@@ -316,6 +298,24 @@
           "path": [
             "vuelos",
             "{{vuelo_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "9b. Consultar Reservas del Vuelo Agotado (GET /vuelos/:id/reservas)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/vuelos/{{vuelo_id}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "vuelos",
+            "{{vuelo_id}}",
+            "reservas"
           ]
         }
       }

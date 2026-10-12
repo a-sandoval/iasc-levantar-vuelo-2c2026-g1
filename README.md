@@ -214,35 +214,6 @@ curl http://localhost:4000/vuelos
 
 ---
 
-### 4b. Consultar el historial de compras de un vuelo (`GET /vuelos/:id/reservas`)
-
-Devuelve el vuelo completo incluyendo el mapa de compras. Útil para auditoría o administración.
-
-```bash
-curl http://localhost:4000/vuelos/VUE-OFERTA-10/reservas
-```
-**Respuesta esperada (`200 OK`):**
-```json
-{
-  "origen_datos": "historico_ets",
-  "vuelo": {
-    "id": "VUE-OFERTA-10",
-    "estado": "agotado",
-    "disponibles": {"ventana": 0, "pasillo": 0, "entre_asientos": 0},
-    "compras": {
-      "COMPRA-abc123": {
-        "id": "COMPRA-abc123",
-        "usuario_id": "pasajero_1",
-        "asientos": {"ventana": 1},
-        "timestamp": 1731670200000
-      }
-    }
-  }
-}
-```
-
----
-
 ### 5. Compra atómica de asiento (`POST /reservas`)
 Compra el asiento de ventana enviando una clave de idempotencia:
 ```bash
@@ -413,6 +384,35 @@ curl -i -X POST http://localhost:4000/reservas \
   "error": "vuelo_finalizado",
   "motivo": "agotado",
   "mensaje": "El vuelo ya no acepta compras porque ha finalizado"
+}
+```
+
+---
+
+### 8b. Consultar el historial de compras del vuelo agotado (`GET /vuelos/:id/reservas`)
+
+Con el vuelo ya cerrado en ETS, se puede auditar el registro completo de compras:
+
+```bash
+curl http://localhost:4000/vuelos/VUE-OFERTA-10/reservas
+```
+**Respuesta esperada (`200 OK`):**
+```json
+{
+  "origen_datos": "historico_ets",
+  "vuelo": {
+    "id": "VUE-OFERTA-10",
+    "estado": "agotado",
+    "disponibles": {"ventana": 0, "pasillo": 0, "entre_asientos": 0},
+    "compras": {
+      "COMPRA-abc123": {
+        "id": "COMPRA-abc123",
+        "usuario_id": "pasajero_1",
+        "asientos": {"ventana": 1},
+        "timestamp": 1731670200000
+      }
+    }
+  }
 }
 ```
 
