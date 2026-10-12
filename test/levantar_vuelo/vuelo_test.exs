@@ -383,6 +383,22 @@ defmodule LevantarVuelo.VueloTest do
       assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
     end
 
+    test "comprar/4 responde :no_disponible, y no vuelo inexistente, mientras el actor se reinicia" do
+      vuelo_id = "VUE-REINICIANDO-#{System.unique_integer([:positive])}"
+
+      # Estado de un vuelo abierto cuyo actor todavía no volvió a levantarse:
+      # no hay proceso ni histórico, pero sí su respaldo
+      core = LevantarVuelo.Vuelo.Core.new(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      LevantarVuelo.Store.VuelosRespaldo.guardar(vuelo_id, make_ref(), core, nil)
+      on_exit(fn -> LevantarVuelo.Store.VuelosRespaldo.borrar(vuelo_id) end)
+
+      assert Vuelo.donde_esta(vuelo_id) == :error
+      assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
+
+      # Sin respaldo sí es un vuelo inexistente
+      assert {:error, :vuelo_no_encontrado} = Vuelo.comprar("#{vuelo_id}-otro", "ana", "ventana")
+    end
+
     test "si el actor falla, se reinicia conservando ventas, cupo y vencimiento" do
       :pg.join(:pg, :cluster_eventos, self())
       vuelo_id = "VUE-CRASH-#{System.unique_integer([:positive])}"

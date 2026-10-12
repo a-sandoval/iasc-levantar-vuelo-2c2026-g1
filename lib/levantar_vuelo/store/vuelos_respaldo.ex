@@ -31,6 +31,12 @@ defmodule LevantarVuelo.Store.VuelosRespaldo do
   end
 
   @doc """
+  Indica si hay un respaldo para el vuelo, es decir, si el vuelo sigue abierto aunque en este
+  instante su actor no esté corriendo (por ejemplo, mientras el supervisor lo reinicia).
+  """
+  def existe?(id), do: :ets.member(@tab_respaldo, to_string(id))
+
+  @doc """
   Elimina el respaldo de un vuelo que cerró.
   """
   def borrar(id) do

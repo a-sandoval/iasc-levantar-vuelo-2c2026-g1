@@ -412,7 +412,11 @@ defmodule LevantarVuelo.Vuelo do
         end
 
       :error ->
-        {:error, :vuelo_no_encontrado}
+        # Sin actor ni histórico, pero con respaldo: el vuelo sigue abierto y su actor se está
+        # reiniciando. No es un vuelo inexistente; quien compra puede reintentar.
+        if VuelosRespaldo.existe?(vuelo_id),
+          do: {:error, :no_disponible},
+          else: {:error, :vuelo_no_encontrado}
     end
   end
 

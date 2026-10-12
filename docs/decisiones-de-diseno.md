@@ -113,7 +113,7 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 - Cada notificación lleva su instante de vencimiento (`expira_en`). El aviso de publicación vence al terminar la oferta más un margen de retención; el de cierre, pasado ese margen desde el cierre. El margen existe para que quien se reconecta poco después todavía reciba el aviso.
 - La marca de leída hereda el vencimiento de su notificación.
 - Una entrada vencida se ignora al calcular las pendientes, se haya borrado o no. Por eso borrar la marca de leída no puede revivir la notificación.
-- Un proceso (`Limpiador`) elimina periódicamente las entradas vencidas de las dos tablas.
+- Un proceso (`GarbageCollector`) elimina periódicamente las entradas vencidas de las dos tablas.
 
 Como la regla depende solo de un dato que viaja con la notificación, cada réplica puede aplicarla por su cuenta y todas llegan al mismo resultado sin coordinarse, lo que la hace compatible con la replicación de la decisión 11. La retención (10 minutos) y el intervalo de limpieza (1 minuto) son configurables.
 
@@ -178,6 +178,7 @@ Defectos detectados en la revisión del código y ya resueltos, cada uno con su 
 - **Pérdida de notificaciones.** Se marcaban como leídas antes de escribirlas en el stream; ahora se marcan después, y lo no enviado queda pendiente.
 - **Orden de las notificaciones pendientes.** Se entregaban sin orden; ahora, en el orden en que se generaron.
 - **Vuelo que no responde.** Un timeout o la caída del proceso durante una compra terminaba en un error 500; ahora responde 503 y el cliente puede reintentar con la misma clave.
+- **Compra durante un reinicio.** En el instante entre la caída del proceso de un vuelo y su reinicio, una compra respondía 404 "vuelo no encontrado", como si el vuelo no existiera. Ahora, si el vuelo tiene estado respaldado, responde 503 igual que el caso anterior.
 
 ## Requerimientos del enunciado todavía sin decisión
 

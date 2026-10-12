@@ -1,4 +1,4 @@
-defmodule LevantarVuelo.Store.Limpiador do
+defmodule LevantarVuelo.Store.GarbageCollector do
   @moduledoc """
   Proceso que ejecuta periódicamente el Garbage Collection de los datos que vencen.
 

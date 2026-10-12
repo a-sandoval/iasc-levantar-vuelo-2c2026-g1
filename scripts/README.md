@@ -5,7 +5,9 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 | Script | Para qué sirve | Requiere |
 | :--- | :--- | :--- |
 | [`smoke_test.sh`](./smoke_test.sh) | Recorre todos los casos de uso de la API, uno por uno | `curl`, `jq` |
-| [`alertas.sh`](./alertas.sh) | Verifica qué usuarios reciben avisos de un vuelo según sus alertas | `curl` |
+| [`integracion.sh`](./integracion.sh) | Recorre el flujo completo y verifica cada respuesta | `curl` |
+| [`caida.sh`](./caida.sh) | Mata el proceso de un vuelo y verifica que se recupera sin perder ventas | `curl`, `elixir` |
+| [`ver_notificaciones.sh`](./ver_notificaciones.sh) | Muestra en vivo las notificaciones de un usuario | `curl` |
 | [`carrera.sh`](./carrera.sh) | Lanza una prueba de concurrencia completa con un solo comando | `curl` |
 | [`carrera_publicar.sh`](./carrera_publicar.sh) | Publica el vuelo de la prueba de concurrencia y verifica el resultado | `curl` |
 | [`carrera_comprador.sh`](./carrera_comprador.sh) | Un comprador que compite por los asientos de ese vuelo | `curl` |
@@ -59,39 +61,99 @@ El script no verifica las respuestas: cada título indica qué se espera (por ej
 
 Se puede ejecutar varias veces seguidas: los identificadores de vuelo incluyen la hora.
 
-## `alertas.sh`: quién recibe los avisos de un vuelo
+## `integracion.sh`: flujo completo con verificación
 
-Crea cuatro alertas, publica un vuelo, espera a que cierre y verifica que cada usuario haya recibido por su stream de notificaciones exactamente los avisos que le corresponden.
+Recorre todo el sistema de punta a punta y verifica cada respuesta. A diferencia de `smoke_test.sh`, no hay que comparar nada a ojo: cada paso informa `OK` o `FALLA`.
 
 ```bash
-./scripts/alertas.sh [HOST]
+./scripts/integracion.sh [--misma-consola] [--cerrar] [HOST]
 ```
 
-El vuelo va de EZE a MAD, dentro de 30 días, con una oferta de 4 segundos. Los usuarios son:
+Por defecto abre una ventana de consola por usuario (`pedro`, `martin`, `sofia` y, al final, `lucia`), donde se ven llegar sus notificaciones en vivo, y deja en la consola principal el avance de las verificaciones. Si el servidor no está corriendo en `http://localhost:4000`, lo levanta en otra ventana.
 
-| Usuario | Su alerta | Qué debe pasar |
-| :--- | :--- | :--- |
-| `pedro` | Misma ruta, rango de fechas que incluye la del vuelo | Recibe el aviso de publicación y el de cierre |
-| `lucia` | Misma ruta, fecha exacta del vuelo | Recibe los dos avisos, aunque se conecta después del cierre |
-| `martin` | Misma ruta, pero fechas posteriores | No recibe nada |
-| `sofia` | Mismas fechas, pero otra ruta (EZE a MIA) | No recibe nada |
+| Opción | Efecto |
+| :--- | :--- |
+| `--misma-consola` | No abre ventanas: todo corre en la consola actual |
+| `--cerrar` | Las ventanas de los usuarios se cierran solas al terminar; sin esta opción quedan abiertas hasta presionar una tecla |
 
-`lucia` muestra la entrega diferida: no está conectada cuando se publica ni cuando cierra el vuelo, y al conectarse recibe los avisos que le quedaron pendientes.
+Abrir ventanas solo funciona en Windows (Git Bash); en Linux y macOS se usa siempre `--misma-consola` y el servidor hay que levantarlo a mano.
 
-Al final imprime una tabla con los avisos esperados y recibidos por cada usuario, y termina con `OK` o con `ERROR` (código de salida 1):
+| Etapa | Qué verifica |
+| :--- | :--- |
+| 1. Alertas | Cuatro usuarios crean alertas (dos coinciden con los vuelos y dos no); se rechazan fechas inexistentes o invertidas |
+| 2. Publicación | Publicar un vuelo; se rechazan el ID repetido, el vuelo sin asientos y la fecha mal formada |
+| 3. Compras | Un asiento, reintento con la misma `idempotency_key`, key usada por otro usuario, tipo inexistente, pedido de varios asientos rechazado sin compra parcial, lista con tipos elegidos y sin preferencia, y compra del último asiento |
+| 4. Vuelo agotado | Consulta desde el histórico, compra rechazada, reintento que sigue devolviendo la compra original, vuelo inexistente |
+| 5. Vencimiento | Un vuelo con oferta de 3 segundos: se compra un asiento, vence, queda cupo sin vender y ya no se puede comprar |
+| 6. Notificaciones | Quién recibió avisos por SSE de los dos vuelos: conectado desde el inicio, conectado al final (avisos pendientes), y los dos usuarios cuya alerta no coincide |
+
+Salida (resumida):
 
 ```
+=== 3. Compras ===
+  OK     carlos compra una ventana
+  OK     el reintento de carlos devuelve la misma compra
+  OK     pedir 2 ventanas + 1 pasillo con una sola ventana se rechaza
+  ...
 === Resultado ===
-Usuario  Alerta                                   Conectado        Esperados Recibidos
-pedro    misma ruta, rango que incluye la fecha   desde el inicio          2         2  OK vuelo_publicado vuelo_cerrado
-lucia    misma ruta, fecha exacta                 tras el cierre           2         2  OK vuelo_publicado vuelo_cerrado
-martin   misma ruta, fechas posteriores           desde el inicio          0         0  OK
-sofia    otra ruta, mismas fechas                 desde el inicio          0         0  OK
-
-OK: cada usuario recibió solo los avisos del vuelo que coincide con su alerta
+OK: pasaron las 43 verificaciones
 ```
 
-Las fechas se calculan a partir del día en que se ejecuta y los usuarios llevan un sufijo distinto en cada corrida, así que se puede repetir sin reiniciar el servidor. Tarda unos 8 segundos, casi todo esperando a que venza la oferta.
+Si algo no coincide, la línea dice qué se esperaba y qué se obtuvo, y el script termina con código de salida 1:
+
+```
+  FALLA  carlos compra una ventana (esperaba: 200 2, obtuvo: 200 1)
+```
+
+Las fechas se calculan a partir del día en que se ejecuta, y los usuarios y vuelos llevan un sufijo distinto en cada corrida, así que se puede repetir sin reiniciar el servidor. Tarda unos 10 segundos.
+
+## `caida.sh`: un vuelo que se cae
+
+Mata el proceso de un vuelo en el servidor y verifica que el supervisor lo reinicia sin perder ventas ni vender de más.
+
+```bash
+./scripts/caida.sh [NODO] [HOST]
+```
+
+El proceso se mata conectándose al nodo del servidor, así que **el servidor tiene que estar levantado con nombre**:
+
+```bash
+elixir --sname levantar_vuelo -S mix run --no-halt
+```
+
+`NODO` es ese nombre (por defecto `levantar_vuelo`). En Windows, si no hay ningún servidor en el puerto 4000, el script lo levanta así en otra ventana. Si el servidor ya está corriendo sin nombre (por ejemplo con `mix run --no-halt`), hay que detenerlo y volver a levantarlo con nombre.
+
+| Etapa | Qué verifica |
+| :--- | :--- |
+| A. Caída sin carga | Publica un vuelo, hace dos compras y mata el proceso. El vuelo vuelve a atender con el mismo cupo y las mismas compras, el reintento con la misma `idempotency_key` devuelve la compra original, y se puede seguir comprando |
+| B. Caídas bajo carga | Un comprador compra sin parar mientras el proceso se mata 3 veces. Los pedidos que encuentran el vuelo caído (503) se reintentan con la misma key. Al final, lo vendido según el servidor coincide con lo confirmado al comprador |
+
+Termina con `OK: pasaron las 15 verificaciones` o con `ERROR` y código de salida 1.
+
+Prueba la caída de un proceso dentro del nodo. La caída del nodo entero no se puede probar con un solo nodo.
+
+El script usa [`matar_vuelo.exs`](./matar_vuelo.exs), que también se puede ejecutar a mano para tirar cualquier vuelo activo:
+
+```bash
+elixir --sname cliente scripts/matar_vuelo.exs levantar_vuelo ID_DEL_VUELO
+```
+
+## `ver_notificaciones.sh`: notificaciones de un usuario en vivo
+
+Se conecta al stream de un usuario y muestra una línea por cada notificación que recibe. Queda conectado hasta cortarlo con Ctrl+C.
+
+```bash
+./scripts/ver_notificaciones.sh USUARIO [HOST]
+```
+
+```
+Notificaciones de pedro (http://localhost:4000)
+
+12:09:26  vuelo_publicado  VUE-OFERTA-10
+12:09:28  vuelo_cerrado  VUE-OFERTA-10  (expirado)
+```
+
+Sirve para dejar abierto en una consola mientras se usa cualquier otra prueba (Postman, `requests.http`, la carrera). `integracion.sh` lo usa para las ventanas de los usuarios.
 
 ## Prueba de concurrencia
 
