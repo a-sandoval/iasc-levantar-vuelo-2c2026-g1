@@ -716,6 +716,74 @@ defmodule LevantarVuelo.Web.RouterTest do
     end
   end
 
+  describe "GET /vuelos/:id/reservas" do
+    setup do
+      vuelo_id = "VUELO-RESERVAS-#{System.unique_integer([:positive])}"
+
+      conn(:post, "/vuelos", Jason.encode!(%{
+        "id" => vuelo_id,
+        "origen" => "EZE",
+        "destino" => "MAD",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000,
+        "asientos" => %{"ventana" => 2, "pasillo" => 1}
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      %{vuelo_id: vuelo_id}
+    end
+
+    test "devuelve 200 con las compras del vuelo", %{vuelo_id: vuelo_id} do
+      conn(:post, "/reservas", Jason.encode!(%{
+        "vuelo_id" => vuelo_id,
+        "usuario_id" => "pasajero_1",
+        "tipo_asiento" => "ventana",
+        "idempotency_key" => "key-reservas-1"
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}/reservas") |> Router.call(@opts)
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert response["origen_datos"] == "memoria_activa"
+      assert map_size(response["vuelo"]["compras"]) == 1
+    end
+
+    test "no expone idempotencias en la respuesta", %{vuelo_id: vuelo_id} do
+      conn = conn(:get, "/vuelos/#{vuelo_id}/reservas") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response["vuelo"], "idempotencias")
+    end
+
+    test "devuelve 404 si el vuelo no existe" do
+      conn = conn(:get, "/vuelos/NUNCA-EXISTIO/reservas") |> Router.call(@opts)
+      assert conn.status == 404
+      assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_encontrado"
+    end
+
+    test "funciona con vuelo histórico (Two-Step Fallback)", %{vuelo_id: vuelo_id} do
+      # Agotar el vuelo
+      for tipo <- ["ventana", "ventana", "pasillo"] do
+        conn(:post, "/reservas", Jason.encode!(%{
+          "vuelo_id" => vuelo_id,
+          "usuario_id" => "u_#{tipo}_#{System.unique_integer([:positive])}",
+          "tipo_asiento" => tipo
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}/reservas") |> Router.call(@opts)
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert response["origen_datos"] == "historico_ets"
+      assert map_size(response["vuelo"]["compras"]) == 3
+    end
+  end
+
   describe "GET /notificaciones/stream" do
     test "requiere parámetro ?usuario_id" do
       conn = conn(:get, "/notificaciones/stream") |> Router.call(@opts)
