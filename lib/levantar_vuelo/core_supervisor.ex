@@ -4,6 +4,7 @@ defmodule LevantarVuelo.CoreSupervisor do
 
   Aísla el radio de falla del estado en memoria y los actores de vuelos:
   - LevantarVuelo.Store.LocalStore (GenServer guardián de ETS)
+  - LevantarVuelo.VuelosRegistry (Registry de claves únicas: un solo actor por ID de vuelo)
   - LevantarVuelo.Vuelo.Supervisor (DynamicSupervisor de los actores Vuelo)
   """
 
@@ -17,6 +18,7 @@ defmodule LevantarVuelo.CoreSupervisor do
   def init(_init_arg) do
     children = [
       LevantarVuelo.Store.LocalStore,
+      {Registry, keys: :unique, name: LevantarVuelo.VuelosRegistry},
       LevantarVuelo.VuelosSupervisor
     ]
 

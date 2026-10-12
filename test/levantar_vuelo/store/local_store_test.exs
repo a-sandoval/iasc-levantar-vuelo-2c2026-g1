@@ -122,5 +122,18 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
       assert "notif-3" in ids_pendientes
       assert length(pendientes_despues) == 2
     end
+
+    test "devuelve las pendientes en el orden en que fueron registradas" do
+      usuario = "user_orden_#{System.unique_integer([:positive])}"
+
+      # IDs en orden alfabético inverso al de registro
+      for id <- ["notif_pub_z", "notif_cierre_m", "notif_a"] do
+        Notificaciones.registrar_recibida(%{id: "#{id}_#{usuario}", usuario_id: usuario})
+      end
+
+      ids = Notificaciones.obtener_pendientes(usuario) |> Enum.map(& &1.id)
+
+      assert ids == ["notif_pub_z_#{usuario}", "notif_cierre_m_#{usuario}", "notif_a_#{usuario}"]
+    end
   end
 end

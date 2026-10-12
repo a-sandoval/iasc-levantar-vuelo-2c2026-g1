@@ -35,4 +35,50 @@ curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
 echo -e "\n=== 7. Consulta GET Two-Step Fallback (espera origen_datos: historico_ets) ==="
 curl -s "$HOST/vuelos/$VUELO_ID" | jq .
 
+VUELO_EXP_ID="VUE-SMOKE-EXP-$(date +%s)"
+SSE_LOG="$(mktemp)"
+
+echo -e "\n=== 8. Abriendo stream SSE de smoke_user y publicando vuelo con oferta de 2 segundos ==="
+curl -s -N "$HOST/notificaciones/stream?usuario_id=smoke_user" > "$SSE_LOG" &
+SSE_PID=$!
+sleep 1
+curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
+  -d "{\"id\": \"$VUELO_EXP_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 2000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}" | jq .
+
+echo -e "\n=== 9. Esperando 3 segundos a que venza la oferta ==="
+sleep 3
+kill "$SSE_PID" 2>/dev/null || true
+
+echo -e "\n=== 9b. Notificaciones recibidas por SSE (espera vuelo_publicado y vuelo_cerrado con motivo expirado) ==="
+if grep -q "$VUELO_EXP_ID" "$SSE_LOG"; then
+  grep "$VUELO_EXP_ID" "$SSE_LOG" | sed 's/^data: //' | jq .
+else
+  echo "No llego ninguna notificacion del vuelo por SSE"
+fi
+rm -f "$SSE_LOG"
+
+echo -e "\n=== 10. Compra sobre vuelo vencido (espera 410 Gone con motivo expirado) ==="
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
+  -d "{\"vuelo_id\": \"$VUELO_EXP_ID\", \"usuario_id\": \"tarde_user\", \"tipo_asiento\": \"ventana\"}" | jq .
+
+echo -e "\n=== 11. Consulta del vuelo vencido (espera historico_ets con estado expirado) ==="
+curl -s "$HOST/vuelos/$VUELO_EXP_ID" | jq .
+
+VUELO_MULTI_ID="VUE-SMOKE-MULTI-$(date +%s)"
+
+echo -e "\n=== 12. Publicando vuelo con 2 ventanas y 2 pasillos para compra múltiple ==="
+curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
+  -d "{\"id\": \"$VUELO_MULTI_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 120000, \"asientos\": {\"ventana\": 2, \"pasillo\": 2, \"entre_asientos\": 0}}" | jq .
+
+echo -e "\n=== 13. Comprando 2 ventanas + 1 pasillo en un solo pedido (espera 200 OK con asientos) ==="
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
+  -d "{\"vuelo_id\": \"$VUELO_MULTI_ID\", \"usuario_id\": \"familia_user\", \"asientos\": {\"ventana\": 2, \"pasillo\": 1}, \"idempotency_key\": \"k-smoke-multi\"}" | jq .
+
+echo -e "\n=== 14. Pidiendo 1 ventana + 1 pasillo sin ventanas (espera 409 sin comprar nada, con disponibles) ==="
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
+  -d "{\"vuelo_id\": \"$VUELO_MULTI_ID\", \"usuario_id\": \"tarde_user\", \"asientos\": {\"ventana\": 1, \"pasillo\": 1}}" | jq .
+
+echo -e "\n=== 15. Consulta del vuelo (espera activo con 0 ventanas y 1 pasillo: el pedido rechazado no descontó) ==="
+curl -s "$HOST/vuelos/$VUELO_MULTI_ID" | jq .
+
 echo -e "\n=== Smoke test finalizado con éxito ==="

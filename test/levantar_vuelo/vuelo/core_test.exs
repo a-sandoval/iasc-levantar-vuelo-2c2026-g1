@@ -132,6 +132,122 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
     end
   end
 
+  describe "comprar_asiento/5 (validaciones e idempotencia estricta)" do
+    setup do
+      %{core: Core.new(%{@default_attrs | id: "V-VAL"})}
+    end
+
+    test "rechaza un tipo de asiento inexistente sin tocar el inventario", %{core: core} do
+      assert {:error, :tipo_asiento_invalido, ^core} = Core.comprar_asiento(core, "user1", "business", nil)
+      assert {:error, :tipo_asiento_invalido, ^core} = Core.comprar_asiento(core, "user1", :desconocido, nil)
+      assert {:error, :tipo_asiento_invalido, ^core} = Core.comprar_asiento(core, "user1", 42, nil)
+    end
+
+    test "rechaza un usuario_id que no es texto en lugar de fallar", %{core: core} do
+      assert {:error, :parametros_invalidos, ^core} = Core.comprar_asiento(core, %{"a" => 1}, :ventana, nil)
+      assert {:error, :parametros_invalidos, ^core} = Core.comprar_asiento(core, nil, :ventana, nil)
+      assert {:error, :parametros_invalidos, ^core} = Core.comprar_asiento(core, "", :ventana, nil)
+    end
+
+    test "la misma key usada por otro usuario o para otro tipo es un conflicto", %{core: core} do
+      {:ok, compra, core} = Core.comprar_asiento(core, "ana", :ventana, "k1")
+
+      assert {:error, :idempotency_key_en_conflicto, ^core} = Core.comprar_asiento(core, "lucia", :ventana, "k1")
+      assert {:error, :idempotency_key_en_conflicto, ^core} = Core.comprar_asiento(core, "ana", :pasillo, "k1")
+      assert {:ok, ^compra, ^core} = Core.comprar_asiento(core, "ana", "ventana", "k1")
+      assert core.disponibles.ventana == 1
+    end
+
+    test "un reintento idempotente devuelve la compra aunque el vuelo haya expirado o se haya agotado" do
+      core = Core.new(%{@default_attrs | id: "V-EXP", asientos: %{ventana: 2}})
+      {:ok, compra, core} = Core.comprar_asiento(core, "ana", :ventana, "k1")
+      {:ok, expirado} = Core.expirar(core)
+
+      assert {:ok, ^compra, ^expirado} = Core.comprar_asiento(expirado, "ana", :ventana, "k1")
+      assert {:error, :vuelo_expirado, _} = Core.comprar_asiento(expirado, "ana", :ventana, "k2")
+
+      core = Core.new(%{@default_attrs | id: "V-AGO", asientos: %{ventana: 1}})
+      {:ok, compra, agotado} = Core.comprar_asiento(core, "ana", :ventana, "k1")
+
+      assert {:ok, ^compra, ^agotado} = Core.comprar_asiento(agotado, "ana", :ventana, "k1")
+      assert {:error, :vuelo_agotado, _} = Core.comprar_asiento(agotado, "ana", :ventana, "k2")
+    end
+  end
+
+  describe "comprar_asientos/5 (varios asientos en una compra atómica)" do
+    setup do
+      # 2 ventana, 3 pasillo, 1 entre_asientos
+      %{core: Core.new(%{@default_attrs | id: "V-MULTI"})}
+    end
+
+    test "descuenta todos los asientos pedidos, de tipos distintos, en una sola compra", %{core: core} do
+      metadata = %{compra_id: "c-1", timestamp: 1000}
+
+      assert {:ok, compra, nuevo_core} =
+               Core.comprar_asientos(core, "ana", %{"ventana" => 2, "pasillo" => 1}, "k1", metadata)
+
+      assert compra.asientos == %{ventana: 2, pasillo: 1}
+      assert compra.tipo_asiento == nil
+      assert compra.usuario_id == "ana"
+      assert nuevo_core.disponibles == %{ventana: 0, pasillo: 2, entre_asientos: 1}
+      assert nuevo_core.estado == :activo
+      assert map_size(nuevo_core.compras) == 1
+    end
+
+    test "si falta cupo de un solo tipo no se compra ninguno", %{core: core} do
+      assert {:error, :sin_cupo_del_tipo, ^core} =
+               Core.comprar_asientos(core, "ana", %{ventana: 2, entre_asientos: 2}, nil)
+
+      assert core.disponibles == %{ventana: 2, pasillo: 3, entre_asientos: 1}
+    end
+
+    test "comprar todo el cupo en una compra agota el vuelo", %{core: core} do
+      assert {:ok, _compra, nuevo_core} =
+               Core.comprar_asientos(core, "ana", %{ventana: 2, pasillo: 3, entre_asientos: 1}, nil)
+
+      assert nuevo_core.estado == :agotado
+      assert Core.total_asientos(nuevo_core) == 0
+    end
+
+    test "una compra de un asiento conserva tipo_asiento e informa asientos", %{core: core} do
+      assert {:ok, compra, _} = Core.comprar_asientos(core, "ana", %{ventana: 1}, nil)
+      assert compra.tipo_asiento == :ventana
+      assert compra.asientos == %{ventana: 1}
+
+      assert {:ok, compra, _} = Core.comprar_asiento(core, "ana", :pasillo, nil)
+      assert compra.tipo_asiento == :pasillo
+      assert compra.asientos == %{pasillo: 1}
+    end
+
+    test "ignora tipos pedidos con cantidad 0", %{core: core} do
+      assert {:ok, compra, _} = Core.comprar_asientos(core, "ana", %{ventana: 1, pasillo: 0}, nil)
+      assert compra.asientos == %{ventana: 1}
+    end
+
+    test "rechaza selecciones mal formadas sin tocar el inventario", %{core: core} do
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{}, nil)
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{ventana: 0}, nil)
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{ventana: -1}, nil)
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{ventana: 1.5}, nil)
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{ventana: "2"}, nil)
+      assert {:error, :tipo_asiento_invalido, ^core} = Core.comprar_asientos(core, "ana", %{business: 1}, nil)
+    end
+
+    test "la idempotencia compara la selección completa", %{core: core} do
+      {:ok, compra, core} = Core.comprar_asientos(core, "ana", %{ventana: 1, pasillo: 1}, "k1")
+
+      # Mismo pedido, con las claves como texto: es un reintento
+      assert {:ok, ^compra, ^core} =
+               Core.comprar_asientos(core, "ana", %{"pasillo" => 1, "ventana" => 1}, "k1")
+
+      # Misma key con otra selección: conflicto
+      assert {:error, :idempotency_key_en_conflicto, ^core} =
+               Core.comprar_asientos(core, "ana", %{ventana: 1, pasillo: 2}, "k1")
+
+      assert core.disponibles == %{ventana: 1, pasillo: 2, entre_asientos: 1}
+    end
+  end
+
   describe "expirar/1" do
     test "muta el estado a :expirado de forma pura" do
       core = Core.new(%{@default_attrs | id: "V1", asientos: %{ventana: 2}})

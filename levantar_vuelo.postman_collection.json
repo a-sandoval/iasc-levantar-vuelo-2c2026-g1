@@ -296,6 +296,96 @@
           ]
         }
       }
+    },
+    {
+      "name": "11. Publicar Vuelo para Compra Múltiple (POST /vuelos)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": \"{{vuelo_id}}-MULTI\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/vuelos",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "vuelos"
+          ]
+        }
+      }
+    },
+    {
+      "name": "12. Comprar Varios Asientos en un Pedido (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MULTI\",\n  \"usuario_id\": \"postman_familia\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 1\n  },\n  \"idempotency_key\": \"idem-postman-multi-1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
+    },
+    {
+      "name": "13. Compra Múltiple sin Cupo: 409 sin comprar nada (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MULTI\",\n  \"usuario_id\": \"postman_tarde\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
     }
   ]
 }

@@ -17,7 +17,9 @@ defmodule LevantarVuelo.Store.Notificaciones do
     usuario_id = to_string(notificacion.usuario_id)
     timestamp = System.system_time(:millisecond)
 
-    :ets.insert(@tab_recibidas, {id, usuario_id, notificacion, timestamp})
+    orden = System.unique_integer([:monotonic])
+
+    :ets.insert(@tab_recibidas, {id, usuario_id, notificacion, timestamp, orden})
     :ok
   end
 
@@ -40,10 +42,11 @@ defmodule LevantarVuelo.Store.Notificaciones do
   def obtener_pendientes(usuario_id) do
     usr = to_string(usuario_id)
 
-    # 1. Obtener todas las notificaciones recibidas para este usuario
+    # 1. Obtener todas las notificaciones recibidas para este usuario, en orden de registro
     recibidas =
-      :ets.match_object(@tab_recibidas, {:_, usr, :_, :_})
-      |> Enum.map(fn {id, _usr, notif, _ts} -> {id, notif} end)
+      :ets.match_object(@tab_recibidas, {:_, usr, :_, :_, :_})
+      |> Enum.sort_by(fn {_id, _usr, _notif, _ts, orden} -> orden end)
+      |> Enum.map(fn {id, _usr, notif, _ts, _orden} -> {id, notif} end)
 
     # 2. Obtener IDs leídos para este usuario
     leidos =

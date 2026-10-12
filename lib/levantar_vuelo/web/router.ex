@@ -40,7 +40,8 @@ defmodule LevantarVuelo.Web.Router do
         json_response(conn, 400, %{
           error: "parametros_invalidos",
           mensaje:
-            "Se requiere origen, destino, tipo_avion, fecha_hora, asientos y tiempo_oferta_ms"
+            "Se requiere origen, destino, tipo_avion, fecha_hora, tiempo_oferta_ms y asientos " <>
+              "(cantidades enteras por tipo ventana, pasillo y/o entre_asientos, con al menos un asiento)"
         })
 
       {:error, :vuelo_ya_existe} ->
@@ -106,23 +107,61 @@ defmodule LevantarVuelo.Web.Router do
     end
   end
 
-  # POST /reservas - Compra atómica con Two-Step Fallback estricto
+  # POST /reservas - Compra atómica (uno o varios asientos) con Two-Step Fallback estricto
   post "/reservas" do
     params = conn.body_params
     vuelo_id = params["vuelo_id"]
     usuario_id = params["usuario_id"]
-    tipo_asiento = params["tipo_asiento"] || "ventana"
     idempotency_key = params["idempotency_key"]
 
-    case Vuelo.comprar(vuelo_id, usuario_id, tipo_asiento, idempotency_key) do
+    # Un asiento con "tipo_asiento", o varios con "asientos": {"ventana": 2, "pasillo": 1}
+    resultado =
+      case {params["asientos"], params["tipo_asiento"]} do
+        {nil, tipo_asiento} ->
+          Vuelo.comprar(vuelo_id, usuario_id, tipo_asiento || "ventana", idempotency_key)
+
+        {asientos, nil} when is_map(asientos) ->
+          Vuelo.comprar(vuelo_id, usuario_id, asientos, idempotency_key)
+
+        _ ->
+          {:error, :asientos_invalidos}
+      end
+
+    case resultado do
       {:ok, compra} ->
         json_response(conn, 200, %{status: "confirmada", compra: compra})
 
       {:error, :sin_cupo_del_tipo} ->
         json_response(conn, 409, %{
           error: "sin_cupo_del_tipo",
-          tipo_asiento: tipo_asiento,
-          mensaje: "No quedan asientos disponibles del tipo solicitado"
+          solicitado: params["asientos"] || %{(params["tipo_asiento"] || "ventana") => 1},
+          disponibles: disponibles_actuales(vuelo_id),
+          mensaje: "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
+        })
+
+      {:error, :asientos_invalidos} ->
+        json_response(conn, 400, %{
+          error: "asientos_invalidos",
+          mensaje:
+            "Enviar tipo_asiento (un asiento) o asientos (cantidades enteras positivas por tipo), no ambos"
+        })
+
+      {:error, :tipo_asiento_invalido} ->
+        json_response(conn, 400, %{
+          error: "tipo_asiento_invalido",
+          mensaje: "tipo_asiento debe ser ventana, pasillo o entre_asientos"
+        })
+
+      {:error, :idempotency_key_en_conflicto} ->
+        json_response(conn, 409, %{
+          error: "idempotency_key_en_conflicto",
+          mensaje: "La idempotency_key ya fue usada en este vuelo por otro usuario o para otro tipo de asiento"
+        })
+
+      {:error, :no_disponible} ->
+        json_response(conn, 503, %{
+          error: "vuelo_no_disponible",
+          mensaje: "El vuelo no pudo responder; reintentar con la misma idempotency_key"
         })
 
       {:error, :vuelo_agotado} ->
@@ -153,7 +192,7 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
-          mensaje: "Se requiere vuelo_id y usuario_id"
+          mensaje: "Se requiere vuelo_id y usuario_id como texto (idempotency_key es opcional, también texto)"
         })
     end
   end
@@ -214,6 +253,14 @@ defmodule LevantarVuelo.Web.Router do
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(status, Jason.encode!(data))
+  end
+
+  # Cupo vigente para que el cliente pueda elegir otra selección (nil si el vuelo ya cerró)
+  defp disponibles_actuales(vuelo_id) do
+    case Vuelo.obtener(vuelo_id) do
+      {:ok, :memoria_activa, vuelo} -> vuelo.disponibles
+      _ -> nil
+    end
   end
 
   defp serializar(data) when is_struct(data) do

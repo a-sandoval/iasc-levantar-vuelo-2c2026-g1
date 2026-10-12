@@ -163,6 +163,25 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert String.starts_with?(response["vuelo"]["id"], "VUE-")
     end
 
+    test "falla con 400 Bad Request si los asientos no son cantidades enteras válidas" do
+      for asientos <- [%{"ventana" => "5"}, %{"ventana" => 1.5}, %{"ventana" => 0}, %{"primera" => 2}] do
+        conn =
+          conn(:post, "/vuelos", Jason.encode!(%{
+              "origen" => "EZE",
+              "destino" => "COR",
+              "tipo_avion" => "Airbus 320",
+              "fecha_hora" => "2026-11-15T14:30",
+              "tiempo_oferta_ms" => 120_000,
+              "asientos" => asientos
+          }))
+          |> put_req_header("content-type", "application/json")
+          |> Router.call(@opts)
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == "parametros_invalidos"
+      end
+    end
+
     test "falla con 400 Bad Request si falta algún campo obligatorio" do
       conn =
         conn(:post, "/vuelos", Jason.encode!(%{
@@ -263,6 +282,132 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert conn_conflicto.status == 409
       resp = Jason.decode!(conn_conflicto.resp_body)
       assert resp["error"] == "sin_cupo_del_tipo"
+    end
+
+    test "compra varios asientos de tipos distintos en un solo pedido", %{vuelo_id: vuelo_id} do
+      conn =
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "familia",
+            "asientos" => %{"ventana" => 1, "pasillo" => 1},
+            "idempotency_key" => "key-familia"
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 200
+      response = Jason.decode!(conn.resp_body)
+      assert response["status"] == "confirmada"
+      assert response["compra"]["asientos"] == %{"ventana" => 1, "pasillo" => 1}
+
+      # Eran los dos últimos asientos: el vuelo cerró
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      assert response["origen_datos"] == "historico_ets"
+      assert response["vuelo"]["estado"] == "agotado"
+    end
+
+    test "responde 409 Conflict sin comprar nada si falta cupo de alguno de los tipos", %{vuelo_id: vuelo_id} do
+      conn =
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "familia",
+            "asientos" => %{"ventana" => 2, "pasillo" => 1}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 409
+      response = Jason.decode!(conn.resp_body)
+      assert response["error"] == "sin_cupo_del_tipo"
+      assert response["solicitado"] == %{"ventana" => 2, "pasillo" => 1}
+      assert response["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+    end
+
+    test "responde 400 Bad Request ante una selección de asientos mal formada", %{vuelo_id: vuelo_id} do
+      casos = [
+        {%{"asientos" => %{}}, "asientos_invalidos"},
+        {%{"asientos" => %{"ventana" => 0}}, "asientos_invalidos"},
+        {%{"asientos" => %{"ventana" => "2"}}, "asientos_invalidos"},
+        {%{"asientos" => [1, 2]}, "asientos_invalidos"},
+        {%{"asientos" => %{"business" => 1}}, "tipo_asiento_invalido"},
+        {%{"asientos" => %{"ventana" => 1}, "tipo_asiento" => "pasillo"}, "asientos_invalidos"}
+      ]
+
+      for {seleccion, error} <- casos do
+        payload = Map.merge(%{"vuelo_id" => vuelo_id, "usuario_id" => "u1"}, seleccion)
+
+        conn =
+          conn(:post, "/reservas", Jason.encode!(payload))
+          |> put_req_header("content-type", "application/json")
+          |> Router.call(@opts)
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == error
+      end
+    end
+
+    test "responde 400 Bad Request ante tipos de dato o tipo de asiento inválidos", %{vuelo_id: vuelo_id} do
+      casos = [
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => %{"a" => 1}, "tipo_asiento" => "ventana"}, "parametros_invalidos"},
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => 7, "tipo_asiento" => "ventana"}, "parametros_invalidos"},
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "business"}, "tipo_asiento_invalido"}
+      ]
+
+      for {payload, error} <- casos do
+        conn =
+          conn(:post, "/reservas", Jason.encode!(payload))
+          |> put_req_header("content-type", "application/json")
+          |> Router.call(@opts)
+
+        assert conn.status == 400
+        assert Jason.decode!(conn.resp_body)["error"] == error
+      end
+
+      # El vuelo sigue intacto
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+      vuelo = Jason.decode!(conn.resp_body)["vuelo"]
+      assert vuelo["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+    end
+
+    test "responde 409 Conflict si otro usuario reutiliza una idempotency_key", %{vuelo_id: vuelo_id} do
+      comprar = fn usuario ->
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => usuario,
+            "tipo_asiento" => "pasillo",
+            "idempotency_key" => "clave-compartida"
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      assert comprar.("ana").status == 200
+
+      conn = comprar.("lucia")
+      assert conn.status == 409
+      assert Jason.decode!(conn.resp_body)["error"] == "idempotency_key_en_conflicto"
+    end
+
+    test "un reintento idempotente tras el cierre del vuelo responde 200 con la compra original", %{vuelo_id: vuelo_id} do
+      comprar = fn usuario, tipo, key ->
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => usuario,
+            "tipo_asiento" => tipo,
+            "idempotency_key" => key
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      assert comprar.("u1", "ventana", "k-u1").status == 200
+      ultima = comprar.("u2", "pasillo", "k-u2")
+      assert ultima.status == 200
+
+      reintento = comprar.("u2", "pasillo", "k-u2")
+      assert reintento.status == 200
+      assert Jason.decode!(reintento.resp_body) == Jason.decode!(ultima.resp_body)
     end
 
     test "Two-Step Fallback en POST /reservas responde 410 Gone si el vuelo ya cerró y está en histórico", %{vuelo_id: vuelo_id} do

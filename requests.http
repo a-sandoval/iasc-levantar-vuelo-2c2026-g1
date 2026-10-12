@@ -63,6 +63,19 @@ Content-Type: application/json
   "idempotency_key": "k-carlos-1"
 }
 
+### 6b. Comprar Varios Asientos en un Solo Pedido (todos o ninguno)
+# Con el vuelo del paso 3 (1 ventana + 1 pasillo) y la ventana ya vendida, responde 409
+# sin comprar nada e informa el cupo disponible. Publicar un vuelo con más cupo para ver el 200.
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "familia",
+  "asientos": {"ventana": 1, "pasillo": 1},
+  "idempotency_key": "k-familia-1"
+}
+
 ### 7. Rechazo por Falta de Cupo de Ventana (409 Conflict)
 POST {{host}}/reservas
 Content-Type: application/json

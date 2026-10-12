@@ -85,7 +85,7 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 | `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora`, `asientos`, `tiempo_oferta_ms` | `201 Created`, `409 Conflict`, `400 Bad Request` |
 | `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Ninguno | `200 OK` |
 | `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
-| `POST` | `/reservas` | Compra atómica con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento`, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found` |
+| `POST` | `/reservas` | Compra atómica de uno o varios asientos, con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento` (un asiento) **o** `asientos` (varios, p. ej. `{"ventana": 2, "pasillo": 1}`), `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found`, `503 Service Unavailable` |
 | `GET` | `/notificaciones/stream` | Canal de streaming Server-Sent Events (SSE) | Query param: `?usuario_id=...` | `200 OK` (chunked), `400 Bad Request` |
 
 ---
@@ -234,8 +234,33 @@ curl -X POST http://localhost:4000/reservas \
     "usuario_id": "carlos",
     "vuelo_id": "VUE-OFERTA-10",
     "tipo_asiento": "ventana",
+    "asientos": {"ventana": 1},
     "timestamp": 1775775939000
   }
+}
+```
+
+---
+
+### 5b. Compra de varios asientos en un solo pedido
+En lugar de `tipo_asiento` se puede enviar `asientos` con la cantidad por tipo. La compra es atómica: se confirman todos los asientos pedidos o ninguno.
+```bash
+curl -i -X POST http://localhost:4000/reservas \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vuelo_id": "VUE-OFERTA-10",
+    "usuario_id": "familia",
+    "asientos": {"ventana": 1, "pasillo": 1},
+    "idempotency_key": "k-familia-1"
+  }'
+```
+Si hay cupo para todo, responde `200 OK` con `"asientos": {"ventana": 1, "pasillo": 1}` dentro de `compra`. En este recorrido la ventana ya fue vendida en el paso 5, así que responde `409 Conflict` sin comprar nada e informa el cupo vigente para elegir otra selección:
+```json
+{
+  "error": "sin_cupo_del_tipo",
+  "solicitado": {"ventana": 1, "pasillo": 1},
+  "disponibles": {"ventana": 0, "pasillo": 1, "entre_asientos": 0},
+  "mensaje": "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
 }
 ```
 
@@ -262,6 +287,7 @@ curl -X POST http://localhost:4000/reservas \
     "usuario_id": "carlos",
     "vuelo_id": "VUE-OFERTA-10",
     "tipo_asiento": "ventana",
+    "asientos": {"ventana": 1},
     "timestamp": 1775775939000
   }
 }
@@ -284,8 +310,9 @@ curl -i -X POST http://localhost:4000/reservas \
 ```json
 {
   "error": "sin_cupo_del_tipo",
-  "tipo_asiento": "ventana",
-  "mensaje": "No quedan asientos disponibles del tipo solicitado"
+  "solicitado": {"ventana": 1},
+  "disponibles": {"ventana": 0, "pasillo": 1, "entre_asientos": 0},
+  "mensaje": "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
 }
 ```
 
