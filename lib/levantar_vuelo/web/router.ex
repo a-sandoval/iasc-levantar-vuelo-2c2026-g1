@@ -233,6 +233,23 @@ defmodule LevantarVuelo.Web.Router do
     })
   end
 
+  # GET /vuelos/:id/reservas - Detalle completo con compras
+  get "/vuelos/:id/reservas" do
+    case Vuelo.obtener(id) do
+      {:ok, origen_datos, vuelo} ->
+        json_response(conn, 200, %{
+          origen_datos: to_string(origen_datos),
+          vuelo: serializar(vuelo)
+        })
+
+      {:error, :vuelo_no_encontrado} ->
+        json_response(conn, 404, %{
+          error: "vuelo_no_encontrado",
+          mensaje: "El identificador no corresponde a ningún vuelo activo ni histórico"
+        })
+    end
+  end
+
   # GET /vuelos/:id - Two-Step Fallback
   get "/vuelos/:id" do
     case Vuelo.obtener(id) do
