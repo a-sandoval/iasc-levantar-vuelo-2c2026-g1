@@ -106,7 +106,16 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 **Aviso de cierre.** El enunciado pide notificar el cierre a quienes reservaron el vuelo, para avisarles que su reserva sin concretar se canceló. Como reserva y compra son un solo paso (decisión 3), no existen reservas sin concretar: quien compró ya tiene sus asientos confirmados y no necesita ese aviso. Por eso el cierre se notifica solo a los suscriptores de la ruta, que son quienes todavía podrían querer comprar.
 
-**Consecuencias.** Las notificaciones guardadas no se limpian.
+**Limpieza de notificaciones (Garbage Collection).** Sin limpieza, las notificaciones recibidas y sus marcas de leída se acumularían en memoria indefinidamente. En un conjunto de dos fases (2P-Set) las marcas de eliminación no se pueden borrar sin más: si se borra la marca de "leída" y después vuelve a llegar la notificación original (por ejemplo, desde una réplica atrasada), esa notificación reaparece como pendiente. En este dominio hay un criterio seguro, porque las notificaciones pierden sentido cuando termina la oferta del vuelo:
+
+- Cada notificación lleva su instante de vencimiento (`expira_en`). El aviso de publicación vence al terminar la oferta más un margen de retención; el de cierre, pasado ese margen desde el cierre. El margen existe para que quien se reconecta poco después todavía reciba el aviso.
+- La marca de leída hereda el vencimiento de su notificación.
+- Una entrada vencida se ignora al calcular las pendientes, se haya borrado o no. Por eso borrar la marca de leída no puede revivir la notificación.
+- Un proceso (`LimpiadorNotificaciones`) elimina periódicamente las entradas vencidas de las dos tablas.
+
+Como la regla depende solo de un dato que viaja con la notificación, cada réplica puede aplicarla por su cuenta y todas llegan al mismo resultado sin coordinarse, lo que la hace compatible con la replicación de la decisión 11. La retención (10 minutos) y el intervalo de limpieza (1 minuto) son configurables.
+
+**Consecuencias.** Quien se conecta después de vencido un aviso no lo recibe. La limpieza cubre las notificaciones; el histórico de vuelos y las alertas siguen sin limpiarse.
 
 ## 10. Todo el estado en memoria
 
