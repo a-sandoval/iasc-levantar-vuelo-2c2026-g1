@@ -54,6 +54,27 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["error"] == "parametros_invalidos"
     end
 
+    test "rechaza con 400 Bad Request si una fecha no es válida" do
+      conn =
+        conn(
+          :post,
+          "/alertas",
+          Jason.encode!(%{
+            "usuario_id" => "user_api_fecha",
+            "origen" => "EZE",
+            "destino" => "MAD",
+            "fecha_inicio" => "2026-11-01",
+            "fecha_fin" => "2026-11-31"
+          })
+        )
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["error"] == "fecha_invalida"
+      assert Suscripciones.listar_por_usuario("user_api_fecha") == []
+    end
+
     test "rechaza con 400 Bad Request si faltan fechas" do
       conn =
         conn(
@@ -163,6 +184,23 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert String.starts_with?(response["vuelo"]["id"], "VUE-")
     end
 
+    test "falla con 400 Bad Request si fecha_hora no es una fecha y horario válidos" do
+      conn =
+        conn(:post, "/vuelos", Jason.encode!(%{
+            "origen" => "EZE",
+            "destino" => "COR",
+            "tipo_avion" => "Airbus 320",
+            "fecha_hora" => "15/11/2026 14:30",
+            "tiempo_oferta_ms" => 120_000,
+            "asientos" => %{"ventana" => 1}
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["error"] == "fecha_invalida"
+    end
+
     test "falla con 400 Bad Request si los asientos no son cantidades enteras válidas" do
       for asientos <- [%{"ventana" => "5"}, %{"ventana" => 1.5}, %{"ventana" => 0}, %{"primera" => 2}] do
         conn =
@@ -232,7 +270,8 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert conn.status == 200
       response = Jason.decode!(conn.resp_body)
       assert response["status"] == "confirmada"
-      assert response["compra"]["tipo_asiento"] == "ventana"
+      assert response["compra"]["asientos"] == %{"ventana" => 1}
+      refute Map.has_key?(response["compra"], "tipo_asiento")
       assert response["compra"]["timestamp"] > 0
     end
 
@@ -307,6 +346,30 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["vuelo"]["estado"] == "agotado"
     end
 
+    test "con tipo_asiento null asigna los asientos que queden e informa cuáles tocaron", %{vuelo_id: vuelo_id} do
+      comprar = fn payload ->
+        conn(:post, "/reservas", Jason.encode!(Map.merge(%{"vuelo_id" => vuelo_id, "usuario_id" => "indeciso"}, payload)))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+      end
+
+      # Pide más asientos de los que quedan en total: no compra nada
+      conn = comprar.(%{"asientos" => [%{"tipo_asiento" => nil, "cantidad" => 3}]})
+      assert conn.status == 409
+      assert Jason.decode!(conn.resp_body)["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+
+      conn = comprar.(%{"tipo_asiento" => nil})
+      assert conn.status == 200
+      compra = Jason.decode!(conn.resp_body)["compra"]
+      assert compra["solicitado"] == [%{"tipo_asiento" => nil, "cantidad" => 1}]
+      assert compra["asientos"] == %{"pasillo" => 1}
+
+      # Sin tipo_asiento ni asientos también es un asiento sin preferencia
+      conn = comprar.(%{})
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body)["compra"]["asientos"] == %{"ventana" => 1}
+    end
+
     test "responde 409 Conflict sin comprar nada si falta cupo de alguno de los tipos", %{vuelo_id: vuelo_id} do
       conn =
         conn(:post, "/reservas", Jason.encode!(%{
@@ -320,7 +383,10 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert conn.status == 409
       response = Jason.decode!(conn.resp_body)
       assert response["error"] == "sin_cupo_del_tipo"
-      assert response["solicitado"] == %{"ventana" => 2, "pasillo" => 1}
+      assert response["solicitado"] == [
+               %{"tipo_asiento" => "ventana", "cantidad" => 2},
+               %{"tipo_asiento" => "pasillo", "cantidad" => 1}
+             ]
       assert response["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
     end
 
@@ -329,8 +395,10 @@ defmodule LevantarVuelo.Web.RouterTest do
         {%{"asientos" => %{}}, "asientos_invalidos"},
         {%{"asientos" => %{"ventana" => 0}}, "asientos_invalidos"},
         {%{"asientos" => %{"ventana" => "2"}}, "asientos_invalidos"},
-        {%{"asientos" => [1, 2]}, "asientos_invalidos"},
-        {%{"asientos" => %{"business" => 1}}, "tipo_asiento_invalido"},
+                {%{"asientos" => %{"business" => 1}}, "tipo_asiento_invalido"},
+        {%{"tipo_asiento" => "cualquiera"}, "tipo_asiento_invalido"},
+        {%{"asientos" => [%{"tipo_asiento" => "ventana", "cantidad" => 0}]}, "asientos_invalidos"},
+        {%{"asientos" => ["ventana"]}, "asientos_invalidos"},
         {%{"asientos" => %{"ventana" => 1}, "tipo_asiento" => "pasillo"}, "asientos_invalidos"}
       ]
 

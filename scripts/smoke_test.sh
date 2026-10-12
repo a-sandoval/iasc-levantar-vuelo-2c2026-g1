@@ -81,4 +81,11 @@ curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
 echo -e "\n=== 15. Consulta del vuelo (espera activo con 0 ventanas y 1 pasillo: el pedido rechazado no descontó) ==="
 curl -s "$HOST/vuelos/$VUELO_MULTI_ID" | jq .
 
+echo -e "\n=== 16. Comprando 1 asiento sin preferencia, tipo_asiento null (espera 200 OK con asientos: pasillo 1) ==="
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
+  -d "{\"vuelo_id\": \"$VUELO_MULTI_ID\", \"usuario_id\": \"indeciso_user\", \"tipo_asiento\": null, \"idempotency_key\": \"k-smoke-sin-preferencia\"}" | jq .
+
+echo -e "\n=== 17. Consulta del vuelo (espera historico_ets con estado agotado: era el último asiento) ==="
+curl -s "$HOST/vuelos/$VUELO_MULTI_ID" | jq .
+
 echo -e "\n=== Smoke test finalizado con éxito ==="

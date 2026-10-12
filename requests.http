@@ -76,6 +76,22 @@ Content-Type: application/json
   "idempotency_key": "k-familia-1"
 }
 
+### 6c. Comprar Sin Preferencia de Asiento (tipo_asiento null)
+# El vuelo asigna un asiento de los que queden (primero entre_asientos, después pasillo, por
+# último ventana) y la respuesta informa cuál tocó. Con el vuelo del paso 3 se lleva el pasillo,
+# que es el último asiento: el vuelo cierra y el paso 8 responde 410.
+# Omitir tipo_asiento equivale a null. Para combinar con tipos elegidos, usar la lista:
+# "asientos": [{"tipo_asiento": "ventana", "cantidad": 1}, {"tipo_asiento": null, "cantidad": 2}]
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}",
+  "usuario_id": "indeciso",
+  "tipo_asiento": null,
+  "idempotency_key": "k-indeciso-1"
+}
+
 ### 7. Rechazo por Falta de Cupo de Ventana (409 Conflict)
 POST {{host}}/reservas
 Content-Type: application/json

@@ -73,7 +73,7 @@ defmodule LevantarVuelo.VueloTest do
 
       assert {:ok, compra} = Vuelo.reservar(pid, "ana", :ventana, "idem-1")
       assert compra.usuario_id == "ana"
-      assert compra.tipo_asiento == :ventana
+      assert compra.asientos == %{ventana: 1}
 
       estado = Vuelo.estado(pid)
       assert estado.disponibles.ventana == 1
@@ -249,7 +249,7 @@ defmodule LevantarVuelo.VueloTest do
 
       assert {:ok, compra} = Vuelo.comprar(vuelo_id, "usr_1", "ventana", "k-1")
       assert compra.id == "k-1"
-      assert compra.tipo_asiento == :ventana
+      assert compra.asientos == %{ventana: 1}
       assert compra.usuario_id == "usr_1"
 
       # Reintento idempotente
@@ -305,6 +305,32 @@ defmodule LevantarVuelo.VueloTest do
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 1, pasillo: 1, entre_asientos: 0}
+    end
+
+    test "escenario del enunciado: A y B quieren la única ventana, C no tiene preferencia" do
+      :pg.join(:pg, :cluster_eventos, self())
+      vuelo_id = "VUE-ABC-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1, "pasillo" => 1}))
+
+      # B compra la ventana
+      assert {:ok, compra_b} = Vuelo.comprar(vuelo_id, "B", "ventana")
+      assert compra_b.asientos == %{ventana: 1}
+
+      # A llega tarde por la ventana: se le rechaza y puede elegir otro asiento
+      assert {:error, :sin_cupo_del_tipo} = Vuelo.comprar(vuelo_id, "A", "ventana")
+
+      # C no tiene preferencia: se lleva el asiento que queda y el vuelo cierra
+      assert {:ok, compra_c} = Vuelo.comprar(vuelo_id, "C", nil)
+      assert compra_c.asientos == %{pasillo: 1}
+      assert_receive {:evento_cluster, {:vuelo_agotado, %{id: ^vuelo_id}}}, 1000
+
+      # A ya no puede comprar: el vuelo quedó cerrado
+      assert {:error, :vuelo_finalizado, :agotado} = Vuelo.comprar(vuelo_id, "A", "pasillo")
+    end
+
+    test "publicar/1 exige un tipo concreto para cada asiento del vuelo" do
+      vuelo_id = "VUE-PUB-CUALQ-#{System.unique_integer([:positive])}"
+      assert {:error, :parametros_invalidos} = Vuelo.publicar(params_vuelo(vuelo_id, %{"cualquiera" => 3}))
     end
 
     test "comprar/4 rechaza identificadores que no son texto sin afectar al vuelo" do
@@ -414,6 +440,50 @@ defmodule LevantarVuelo.VueloTest do
         assert {:error, :parametros_invalidos} = Vuelo.publicar(params_vuelo(vuelo_id, asientos))
         assert Vuelo.donde_esta(vuelo_id) == :error
       end
+    end
+
+    test "publicar/1 exige una fecha y horario reales en formato AAAA-MM-DDTHH:MM" do
+      invalidas = ["15/11/2026 14:30", "2026-11-15", "2026-13-01T10:00", "2026-02-30T10:00", "2026-11-15T25:00", "mañana"]
+
+      for fecha_hora <- invalidas do
+        vuelo_id = "VUE-FECHA-#{System.unique_integer([:positive])}"
+        params = params_vuelo(vuelo_id, %{"ventana" => 1}) |> Map.put("fecha_hora", fecha_hora)
+
+        assert {:error, :fecha_invalida} = Vuelo.publicar(params)
+        assert Vuelo.donde_esta(vuelo_id) == :error
+      end
+
+      for fecha_hora <- ["2026-11-15T14:30", "2026-11-15T14:30:00", "2028-02-29T00:00"] do
+        vuelo_id = "VUE-FECHA-OK-#{System.unique_integer([:positive])}"
+        params = params_vuelo(vuelo_id, %{"ventana" => 1}) |> Map.put("fecha_hora", fecha_hora)
+
+        assert {:ok, estado} = Vuelo.publicar(params)
+        assert estado.fecha_hora == fecha_hora
+      end
+    end
+
+    test "crear_alerta/5 exige fechas reales en formato AAAA-MM-DD" do
+      usuario = "user_fecha_#{System.unique_integer([:positive])}"
+
+      invalidas = [
+        {"01/11/2026", "30/11/2026"},
+        {"2026-11", "2026-12"},
+        {"2026-11-01", "2026-11-31"},
+        {"2026-02-30", "2026-03-01"},
+        {"2026-11-01T00:00", "2026-11-30"},
+        {"noviembre", "diciembre"}
+      ]
+
+      for {inicio, fin} <- invalidas do
+        assert {:error, :fecha_invalida} = Vuelo.crear_alerta(usuario, "EZE", "JFK", inicio, fin)
+      end
+
+      assert {:ok, []} = Vuelo.listar_alertas(usuario)
+
+      # Fechas válidas pero en orden inverso siguen siendo parámetros inválidos
+      assert {:error, :parametros_invalidos} = Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-30", "2026-11-01")
+      assert {:error, :parametros_invalidos} = Vuelo.crear_alerta(usuario, "EZE", "JFK", nil, "2026-11-01")
+      assert {:ok, _} = Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")
     end
 
     test "publicar/1 con una oferta que vence de inmediato responde igual" do

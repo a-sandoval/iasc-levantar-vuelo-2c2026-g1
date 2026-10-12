@@ -63,7 +63,7 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
       assert {:ok, compra, nuevo_core} = Core.comprar_asiento(core, "user1", :ventana, "idem-1", metadata)
       assert compra.id == "compra-fija-123"
       assert compra.timestamp == 1700000000
-      assert compra.tipo_asiento == :ventana
+      assert compra.asientos == %{ventana: 1}
       assert compra.usuario_id == "user1"
       assert nuevo_core.disponibles == %{ventana: 0, pasillo: 2, entre_asientos: 0}
       assert nuevo_core.estado == :activo
@@ -81,7 +81,7 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
       assert {:ok, compra, nuevo_core} =
                Core.comprar_asiento(core, "user1", :entre_asientos, "idem-e1")
 
-      assert compra.tipo_asiento == :entre_asientos
+      assert compra.asientos == %{entre_asientos: 1}
       assert nuevo_core.disponibles.entre_asientos == 1
     end
 
@@ -187,7 +187,6 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
                Core.comprar_asientos(core, "ana", %{"ventana" => 2, "pasillo" => 1}, "k1", metadata)
 
       assert compra.asientos == %{ventana: 2, pasillo: 1}
-      assert compra.tipo_asiento == nil
       assert compra.usuario_id == "ana"
       assert nuevo_core.disponibles == %{ventana: 0, pasillo: 2, entre_asientos: 1}
       assert nuevo_core.estado == :activo
@@ -209,13 +208,12 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
       assert Core.total_asientos(nuevo_core) == 0
     end
 
-    test "una compra de un asiento conserva tipo_asiento e informa asientos", %{core: core} do
+    test "una compra de un asiento informa asientos igual que una de varios", %{core: core} do
       assert {:ok, compra, _} = Core.comprar_asientos(core, "ana", %{ventana: 1}, nil)
-      assert compra.tipo_asiento == :ventana
       assert compra.asientos == %{ventana: 1}
+      refute Map.has_key?(compra, :tipo_asiento)
 
       assert {:ok, compra, _} = Core.comprar_asiento(core, "ana", :pasillo, nil)
-      assert compra.tipo_asiento == :pasillo
       assert compra.asientos == %{pasillo: 1}
     end
 
@@ -231,6 +229,11 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
       assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{ventana: 1.5}, nil)
       assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", %{ventana: "2"}, nil)
       assert {:error, :tipo_asiento_invalido, ^core} = Core.comprar_asientos(core, "ana", %{business: 1}, nil)
+      assert {:error, :tipo_asiento_invalido, ^core} = Core.comprar_asientos(core, "ana", "cualquiera", nil)
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", [], nil)
+      assert {:error, :asientos_invalidos, ^core} = Core.comprar_asientos(core, "ana", ["ventana"], nil)
+      assert {:error, :asientos_invalidos, ^core} =
+               Core.comprar_asientos(core, "ana", [%{tipo_asiento: :ventana, cantidad: "2"}], nil)
     end
 
     test "la idempotencia compara la selección completa", %{core: core} do
@@ -245,6 +248,77 @@ defmodule LevantarVuelo.Vuelo.CoreTest do
                Core.comprar_asientos(core, "ana", %{ventana: 1, pasillo: 2}, "k1")
 
       assert core.disponibles == %{ventana: 1, pasillo: 2, entre_asientos: 1}
+    end
+  end
+
+  describe "comprar_asientos/5 con tipo nil (sin preferencia de asiento)" do
+    setup do
+      # 2 ventana, 3 pasillo, 1 entre_asientos
+      %{core: Core.new(%{@default_attrs | id: "V-CUALQ"})}
+    end
+
+    test "asigna primero entre_asientos, después pasillo y por último ventana", %{core: core} do
+      assert {:ok, compra, core} = Core.comprar_asientos(core, "u1", nil, nil)
+      assert compra.asientos == %{entre_asientos: 1}
+      assert compra.solicitado == [%{tipo_asiento: nil, cantidad: 1}]
+
+      # Ya no quedan entre_asientos: 4 sin preferencia toman los 3 pasillos y 1 ventana
+      assert {:ok, compra, core} = Core.comprar_asientos(core, "u2", [%{tipo_asiento: nil, cantidad: 4}], nil)
+      assert compra.asientos == %{pasillo: 3, ventana: 1}
+      assert core.disponibles == %{ventana: 1, pasillo: 0, entre_asientos: 0}
+    end
+
+    test "combina tipos elegidos con asientos sin preferencia", %{core: core} do
+      assert {:ok, compra, nuevo_core} =
+               Core.comprar_asientos(
+                 core,
+                 "u1",
+                 [%{"tipo_asiento" => "ventana", "cantidad" => 2}, %{"tipo_asiento" => nil, "cantidad" => 2}],
+                 nil
+               )
+
+      # Las 2 ventanas pedidas, más 1 entre_asientos y 1 pasillo de lo que queda
+      assert compra.asientos == %{ventana: 2, entre_asientos: 1, pasillo: 1}
+      assert compra.solicitado == [%{tipo_asiento: :ventana, cantidad: 2}, %{tipo_asiento: nil, cantidad: 2}]
+      assert nuevo_core.disponibles == %{ventana: 0, pasillo: 2, entre_asientos: 0}
+    end
+
+    test "los tipos elegidos tienen prioridad sobre los sin preferencia del mismo pedido" do
+      core = Core.new(%{@default_attrs | id: "V-PRIO", asientos: %{entre_asientos: 1, pasillo: 1}})
+
+      # El entre_asientos pedido explícitamente no se gasta en el asiento sin preferencia
+      assert {:ok, compra, nuevo_core} =
+               Core.comprar_asientos(core, "u1", %{:entre_asientos => 1, nil => 1}, nil)
+
+      assert compra.asientos == %{entre_asientos: 1, pasillo: 1}
+      assert nuevo_core.estado == :agotado
+    end
+
+    test "si no alcanza el cupo total no se compra ninguno", %{core: core} do
+      assert {:error, :sin_cupo_del_tipo, ^core} = Core.comprar_asientos(core, "u1", [%{tipo_asiento: nil, cantidad: 7}], nil)
+
+      assert {:error, :sin_cupo_del_tipo, ^core} =
+               Core.comprar_asientos(core, "u1", %{:ventana => 2, :pasillo => 3, nil => 2}, nil)
+    end
+
+    test "permite comprar el último asiento sin importar de qué tipo sea" do
+      core = Core.new(%{@default_attrs | id: "V-ULT", asientos: %{ventana: 1}})
+
+      assert {:ok, compra, nuevo_core} = Core.comprar_asiento(core, "u1", nil, nil)
+      assert compra.asientos == %{ventana: 1}
+      assert nuevo_core.estado == :agotado
+    end
+
+    test "el reintento idempotente devuelve la misma asignación aunque el cupo haya cambiado", %{core: core} do
+      {:ok, compra, core} = Core.comprar_asientos(core, "u1", nil, "k1")
+      assert compra.asientos == %{entre_asientos: 1}
+
+      # Otro pedido sin preferencia hoy recibiría pasillo; el reintento conserva lo ya comprado
+      assert {:ok, ^compra, ^core} = Core.comprar_asientos(core, "u1", [%{"tipo_asiento" => nil}], "k1")
+
+      # Misma key pidiendo el tipo que le tocó: es otro pedido
+      assert {:error, :idempotency_key_en_conflicto, ^core} =
+               Core.comprar_asientos(core, "u1", %{entre_asientos: 1}, "k1")
     end
   end
 

@@ -13,6 +13,9 @@ defmodule LevantarVuelo.Vuelo.Core do
 
   @tipos [:ventana, :pasillo, :entre_asientos]
 
+  # Orden en que se asignan los asientos pedidos sin preferencia (tipo nil)
+  @orden_sin_preferencia [:entre_asientos, :pasillo, :ventana]
+
   @enforce_keys [:id, :origen, :destino, :tipo_avion, :fecha_hora, :tiempo_oferta_ms]
   defstruct [
     :id,
@@ -88,9 +91,13 @@ defmodule LevantarVuelo.Vuelo.Core do
   @doc """
   Transición de estado pura para la compra de uno o más asientos en una sola operación.
 
-  `seleccion` es un tipo de asiento (un asiento) o un mapa `%{tipo => cantidad}`,
-  por ejemplo `%{ventana: 2, pasillo: 1}`. La compra es atómica: se confirman todos
-  los asientos pedidos o ninguno.
+  `seleccion` admite las formas que acepta `normalizar_seleccion/1`: un tipo de asiento
+  (un asiento), un mapa `%{tipo => cantidad}` o una lista de ítems con `tipo_asiento` y
+  `cantidad`. La compra es atómica: se confirman todos los asientos pedidos o ninguno.
+
+  Un tipo `nil` pide asientos sin preferencia: se asignan del cupo que quede después de los
+  tipos pedidos explícitamente, en orden entre_asientos, pasillo, ventana. La compra registra
+  en `:asientos` los tipos realmente asignados y en `:solicitado` el pedido original.
 
   Determinismo estricto:
   - Recibe `metadata` (mapa con `:timestamp` y `:compra_id`) inyectado desde la frontera.
@@ -141,36 +148,46 @@ defmodule LevantarVuelo.Vuelo.Core do
   end
 
   @doc """
-  Normaliza una selección de asientos a un mapa `%{tipo => cantidad}` con cantidades positivas.
-  Acepta un tipo suelto (un asiento) o un mapa con claves átomo o texto.
+  Normaliza una selección de asientos a un mapa `%{tipo => cantidad}` con cantidades positivas,
+  donde el tipo `nil` representa asientos sin preferencia.
+
+  Acepta:
+  - un tipo suelto (un asiento), o `nil` (un asiento sin preferencia);
+  - un mapa `%{tipo => cantidad}` con claves átomo o texto;
+  - una lista de ítems `%{tipo_asiento: tipo | nil, cantidad: n}` (claves átomo o texto;
+    `tipo_asiento` ausente o `nil` es sin preferencia, `cantidad` ausente es 1).
   """
   def normalizar_seleccion(seleccion) when is_map(seleccion) and not is_struct(seleccion) do
-    seleccion
-    |> Enum.reduce_while({:ok, %{}}, fn {tipo, cantidad}, {:ok, acc} ->
-      case normalizar_tipo(tipo) do
-        {:ok, tipo} when is_integer(cantidad) and cantidad > 0 ->
-          {:cont, {:ok, Map.update(acc, tipo, cantidad, &(&1 + cantidad))}}
+    acumular_seleccion(seleccion, fn {tipo, cantidad} -> {:ok, tipo, cantidad} end)
+  end
 
-        {:ok, _tipo} when cantidad == 0 ->
-          {:cont, {:ok, acc}}
+  def normalizar_seleccion(items) when is_list(items) do
+    acumular_seleccion(items, fn
+      item when is_map(item) and not is_struct(item) ->
+        tipo = Map.get(item, :tipo_asiento, Map.get(item, "tipo_asiento"))
+        cantidad = Map.get(item, :cantidad, Map.get(item, "cantidad", 1))
+        {:ok, tipo, cantidad}
 
-        {:ok, _tipo} ->
-          {:halt, {:error, :asientos_invalidos}}
-
-        :error ->
-          {:halt, {:error, :tipo_asiento_invalido}}
-      end
+      _otro ->
+        :error
     end)
-    |> case do
-      {:ok, asientos} when map_size(asientos) == 0 -> {:error, :asientos_invalidos}
-      resultado -> resultado
-    end
   end
 
   def normalizar_seleccion(tipo) do
     case normalizar_tipo(tipo) do
       {:ok, tipo} -> {:ok, %{tipo => 1}}
       :error -> {:error, :tipo_asiento_invalido}
+    end
+  end
+
+  @doc """
+  Describe una selección como lista ordenada de ítems `%{tipo_asiento: tipo | nil, cantidad: n}`,
+  la forma en que se registra y se informa lo solicitado. Retorna `nil` si la selección es inválida.
+  """
+  def detalle_solicitado(seleccion) do
+    case normalizar_seleccion(seleccion) do
+      {:ok, asientos} -> detallar(asientos)
+      {:error, _motivo} -> nil
     end
   end
 
@@ -192,13 +209,74 @@ defmodule LevantarVuelo.Vuelo.Core do
   end
 
   # Helpers privados
-  defp buscar_idempotente(_idempotencias, nil, _usuario_id, _asientos), do: :nueva
+  defp buscar_idempotente(_idempotencias, nil, _usuario_id, _seleccion), do: :nueva
 
-  defp buscar_idempotente(idempotencias, idempotency_key, usuario_id, asientos) do
+  defp buscar_idempotente(idempotencias, idempotency_key, usuario_id, seleccion) do
+    solicitado = detallar(seleccion)
+
     case Map.get(idempotencias, idempotency_key) do
       nil -> :nueva
-      %{usuario_id: ^usuario_id, asientos: ^asientos} = compra -> {:ok, compra}
+      %{usuario_id: ^usuario_id, solicitado: ^solicitado} = compra -> {:ok, compra}
       _otra -> :conflicto
+    end
+  end
+
+  # Recorre los ítems de una selección sumando cantidades por tipo ya normalizado.
+  defp acumular_seleccion(items, extraer) do
+    items
+    |> Enum.reduce_while({:ok, %{}}, fn item, {:ok, acc} ->
+      with {:ok, tipo_crudo, cantidad} <- extraer.(item),
+           {:tipo, {:ok, tipo}} <- {:tipo, normalizar_tipo(tipo_crudo)},
+           true <- is_integer(cantidad) and cantidad >= 0 do
+        if cantidad > 0,
+          do: {:cont, {:ok, Map.update(acc, tipo, cantidad, &(&1 + cantidad))}},
+          else: {:cont, {:ok, acc}}
+      else
+        {:tipo, :error} -> {:halt, {:error, :tipo_asiento_invalido}}
+        _ -> {:halt, {:error, :asientos_invalidos}}
+      end
+    end)
+    |> case do
+      {:ok, asientos} when map_size(asientos) == 0 -> {:error, :asientos_invalidos}
+      resultado -> resultado
+    end
+  end
+
+  # Lista ordenada de lo solicitado; el ítem sin preferencia (tipo nil) va al final.
+  defp detallar(seleccion) do
+    for tipo <- @tipos ++ [nil], cantidad = Map.get(seleccion, tipo) do
+      %{tipo_asiento: tipo, cantidad: cantidad}
+    end
+  end
+
+  # Reparte el cupo: primero los tipos pedidos explícitamente y después los asientos sin
+  # preferencia (tipo nil), que toman lo que quede empezando por el tipo menos buscado.
+  # Retorna {:ok, disponibles_restantes, asientos_asignados_por_tipo} o :sin_cupo.
+  defp asignar(disponibles, seleccion) do
+    {sin_preferencia, por_tipo} = Map.pop(seleccion, nil, 0)
+
+    if Enum.all?(por_tipo, fn {tipo, cantidad} -> Map.get(disponibles, tipo, 0) >= cantidad end) do
+      restantes =
+        Enum.reduce(por_tipo, disponibles, fn {tipo, cantidad}, acc ->
+          Map.update!(acc, tipo, &(&1 - cantidad))
+        end)
+
+      {restantes, asignados, faltan} =
+        Enum.reduce(@orden_sin_preferencia, {restantes, por_tipo, sin_preferencia}, fn
+          tipo, {disp, asignados, faltan} ->
+            tomar = min(faltan, Map.get(disp, tipo, 0))
+
+            if tomar > 0 do
+              {Map.update!(disp, tipo, &(&1 - tomar)), Map.update(asignados, tipo, tomar, &(&1 + tomar)),
+               faltan - tomar}
+            else
+              {disp, asignados, faltan}
+            end
+        end)
+
+      if faltan == 0, do: {:ok, restantes, asignados}, else: :sin_cupo
+    else
+      :sin_cupo
     end
   end
 
@@ -210,22 +288,11 @@ defmodule LevantarVuelo.Vuelo.Core do
     {:error, :vuelo_agotado, core}
   end
 
-  defp comprar_nueva(%__MODULE__{estado: :activo} = core, usuario_id, asientos, idempotency_key, metadata) do
-    hay_cupo? =
-      Enum.all?(asientos, fn {tipo, cantidad} -> Map.get(core.disponibles, tipo, 0) >= cantidad end)
+  defp comprar_nueva(%__MODULE__{estado: :activo} = core, usuario_id, seleccion, idempotency_key, metadata) do
+    asignacion = asignar(core.disponibles, seleccion)
 
-    if hay_cupo? do
-      nuevos_disponibles =
-        Enum.reduce(asientos, core.disponibles, fn {tipo, cantidad}, acc ->
-          Map.update!(acc, tipo, &(&1 - cantidad))
-        end)
-
-      # Compatibilidad: una compra de un único asiento conserva su tipo en :tipo_asiento
-      tipo_asiento =
-        case Map.to_list(asientos) do
-          [{tipo, 1}] -> tipo
-          _ -> nil
-        end
+    if asignacion != :sin_cupo do
+      {:ok, nuevos_disponibles, asientos} = asignacion
 
       total_remanente = Enum.sum(Map.values(nuevos_disponibles))
       nuevo_estado = if total_remanente == 0, do: :agotado, else: :activo
@@ -245,8 +312,8 @@ defmodule LevantarVuelo.Vuelo.Core do
         id: compra_id,
         vuelo_id: core.id,
         usuario_id: usuario_id,
-        tipo_asiento: tipo_asiento,
         asientos: asientos,
+        solicitado: detallar(seleccion),
         timestamp: timestamp
       }
 
@@ -271,6 +338,8 @@ defmodule LevantarVuelo.Vuelo.Core do
     end
   end
 
+  # Tipos que se pueden pedir al comprar: los del vuelo, o nil (sin preferencia)
+  defp normalizar_tipo(nil), do: {:ok, nil}
   defp normalizar_tipo(tipo) when tipo in @tipos, do: {:ok, tipo}
 
   defp normalizar_tipo(tipo) when is_binary(tipo) do

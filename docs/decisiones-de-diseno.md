@@ -49,7 +49,6 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 - No existen reservas pendientes, por lo que no hay nada que cancelar cuando el vuelo cierra.
 - No hay sobre-reserva: el cupo se valida en el único paso.
-- No existe la opción "cualquier asiento": siempre se indica el tipo de cada asiento.
 - En el escenario "Cancelación de reserva por completitud", el usuario A no llega a tener una reserva: su intento de compra se rechaza directamente por falta de cupo o porque el vuelo cerró.
 
 **Pendiente.** Validar esta simplificación con el tutor, porque afecta un escenario explícito del enunciado.
@@ -59,6 +58,8 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 **Decisión.** El vuelo guarda cuántos asientos quedan de cada tipo (`ventana`, `pasillo`, `entre_asientos`). No se modelan asientos individuales, filas ni números.
 
 **Motivo.** El enunciado pide publicar la "cantidad de asientos por tipo" y elegir por tipo. Un contador por tipo alcanza y hace que la compra sea una resta.
+
+**Sin preferencia.** Al comprar, el tipo de asiento es nulleable: un `tipo_asiento` nulo u omitido pide un asiento sin preferencia ("cualquier opción" en el enunciado). Se eligió el nulo en lugar de un cuarto valor como "cualquiera" para no mezclar en el mismo campo los tipos reales de asiento con la ausencia de preferencia. El vuelo descuenta primero los tipos elegidos del pedido y asigna los asientos sin preferencia del cupo que quede, en orden `entre_asientos`, `pasillo`, `ventana`: quien no tiene preferencia recibe primero el tipo menos buscado y deja los demás para quienes sí eligen. El orden es fijo para que el resultado sea determinista. La compra guarda tanto lo solicitado como los tipos asignados.
 
 **Consecuencias.** No se puede pedir un asiento puntual ni asientos contiguos.
 
@@ -103,7 +104,9 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 **Motivo.** La comunicación es en un solo sentido (del servidor al cliente), que es el caso de uso de SSE; no hace falta el canal bidireccional de WebSockets y cualquier cliente HTTP puede consumirlo. Guardar antes de enviar evita perder avisos por una desconexión.
 
-**Consecuencias.** El cierre se notifica a los suscriptores de la ruta, no a quienes compraron o intentaron comprar (consecuencia de la decisión 3). Las notificaciones guardadas no se limpian.
+**Aviso de cierre.** El enunciado pide notificar el cierre a quienes reservaron el vuelo, para avisarles que su reserva sin concretar se canceló. Como reserva y compra son un solo paso (decisión 3), no existen reservas sin concretar: quien compró ya tiene sus asientos confirmados y no necesita ese aviso. Por eso el cierre se notifica solo a los suscriptores de la ruta, que son quienes todavía podrían querer comprar.
+
+**Consecuencias.** Las notificaciones guardadas no se limpian.
 
 ## 10. Todo el estado en memoria
 

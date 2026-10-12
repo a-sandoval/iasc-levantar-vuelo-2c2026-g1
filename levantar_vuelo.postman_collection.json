@@ -386,6 +386,36 @@
           ]
         }
       }
+    },
+    {
+      "name": "14. Comprar Sin Preferencia de Asiento, tipo_asiento null (POST /reservas)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MULTI\",\n  \"usuario_id\": \"postman_indeciso\",\n  \"tipo_asiento\": null,\n  \"idempotency_key\": \"idem-postman-sin-preferencia-1\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{base_url}}/reservas",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reservas"
+          ]
+        }
+      }
     }
   ]
 }

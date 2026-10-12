@@ -56,6 +56,9 @@ defmodule LevantarVuelo.Vuelo do
         end
 
       cond do
+        not fecha_hora_valida?(fecha_hora) ->
+          {:error, :fecha_invalida}
+
         donde_esta(id) != :error ->
           {:error, :vuelo_ya_existe}
 
@@ -92,10 +95,12 @@ defmodule LevantarVuelo.Vuelo do
   @doc """
   Realiza la compra atómica de uno o más asientos resolviendo el Two-Step Fallback.
 
-  El tercer argumento es un tipo de asiento (compra un asiento) o un mapa
-  `%{tipo => cantidad}` (compra todos los asientos pedidos o ninguno).
+  El tercer argumento es la selección de asientos, en cualquiera de las formas de
+  `Core.normalizar_seleccion/1`: un tipo (un asiento), `nil` (un asiento sin preferencia,
+  el valor por defecto), un mapa `%{tipo => cantidad}` o una lista de ítems con `tipo_asiento`
+  (puede ser `nil`) y `cantidad`. Se compran todos los asientos pedidos o ninguno.
   """
-  def comprar(vuelo_id, usuario_id, tipo_asiento \\ "ventana", idempotency_key \\ nil) do
+  def comprar(vuelo_id, usuario_id, tipo_asiento \\ nil, idempotency_key \\ nil) do
     if texto?(vuelo_id) and texto?(usuario_id) and
          (is_nil(idempotency_key) or texto?(idempotency_key)) do
       metadata = %{
@@ -123,6 +128,11 @@ defmodule LevantarVuelo.Vuelo do
       {:error, :parametros_invalidos}
     end
   end
+
+  @doc """
+  Describe una selección de asientos como lista de ítems `%{tipo_asiento:, cantidad:}`.
+  """
+  defdelegate detalle_solicitado(seleccion), to: Core
 
   @doc """
   Consulta el estado de un vuelo con Two-Step Fallback:
@@ -173,28 +183,34 @@ defmodule LevantarVuelo.Vuelo do
 
   @doc """
   Crea una alerta de ruta y rango de fechas [fecha_inicio, fecha_fin] para un usuario en Suscripciones.
+  Las fechas deben ser días válidos en formato AAAA-MM-DD, con fecha_inicio <= fecha_fin.
   """
   def crear_alerta(usuario_id, origen, destino, fecha_inicio, fecha_fin) do
-    valido? =
-      is_binary(usuario_id) and usuario_id != "" and
-        is_binary(origen) and origen != "" and
-        is_binary(destino) and destino != "" and
-        is_binary(fecha_inicio) and fecha_inicio != "" and
-        is_binary(fecha_fin) and fecha_fin != "" and
-        fecha_inicio <= fecha_fin
+    completo? =
+      texto?(usuario_id) and texto?(origen) and texto?(destino) and
+        texto?(fecha_inicio) and texto?(fecha_fin)
 
-    if valido? do
-      Suscripciones.guardar(usuario_id, origen, destino, fecha_inicio, fecha_fin)
+    cond do
+      not completo? ->
+        {:error, :parametros_invalidos}
 
-      {:ok,
-       %{
-         usuario_id: to_string(usuario_id),
-         ruta: %{origen: origen, destino: destino},
-         fecha_inicio: fecha_inicio,
-         fecha_fin: fecha_fin
-       }}
-    else
-      {:error, :parametros_invalidos}
+      not (fecha_valida?(fecha_inicio) and fecha_valida?(fecha_fin)) ->
+        {:error, :fecha_invalida}
+
+      # Con ambas fechas en formato AAAA-MM-DD, el orden alfabético es el cronológico
+      fecha_inicio > fecha_fin ->
+        {:error, :parametros_invalidos}
+
+      true ->
+        Suscripciones.guardar(usuario_id, origen, destino, fecha_inicio, fecha_fin)
+
+        {:ok,
+         %{
+           usuario_id: to_string(usuario_id),
+           ruta: %{origen: origen, destino: destino},
+           fecha_inicio: fecha_inicio,
+           fecha_fin: fecha_fin
+         }}
     end
   end
 
@@ -240,7 +256,7 @@ defmodule LevantarVuelo.Vuelo do
   Si el proceso finalizó ordenadamente o ya no existe, retorna `{:error, :no_activo}`.
   Si no responde (timeout, caída del actor o de su nodo), retorna `{:error, :no_disponible}`.
   """
-  def reservar(vuelo, usuario_id, tipo_asiento \\ :ventana, idempotency_key \\ nil, metadata \\ %{}) do
+  def reservar(vuelo, usuario_id, tipo_asiento \\ nil, idempotency_key \\ nil, metadata \\ %{}) do
     try do
       GenServer.call(vuelo, {:reservar, usuario_id, tipo_asiento, idempotency_key, metadata})
     catch
@@ -405,6 +421,15 @@ defmodule LevantarVuelo.Vuelo do
   end
 
   defp texto?(valor), do: is_binary(valor) and valor != ""
+
+  # Fecha de calendario real en formato AAAA-MM-DD
+  defp fecha_valida?(fecha), do: match?({:ok, _}, Date.from_iso8601(fecha))
+
+  # Fecha y horario reales en formato AAAA-MM-DDTHH:MM, con segundos opcionales
+  defp fecha_hora_valida?(fecha_hora) do
+    match?({:ok, _}, NaiveDateTime.from_iso8601(fecha_hora)) or
+      match?({:ok, _}, NaiveDateTime.from_iso8601(fecha_hora <> ":00"))
+  end
 
   defp asientos_validos?(asientos) when is_map(asientos) do
     tipos = Enum.map(Core.tipos(), &to_string/1)

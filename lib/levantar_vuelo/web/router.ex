@@ -44,6 +44,12 @@ defmodule LevantarVuelo.Web.Router do
               "(cantidades enteras por tipo ventana, pasillo y/o entre_asientos, con al menos un asiento)"
         })
 
+      {:error, :fecha_invalida} ->
+        json_response(conn, 400, %{
+          error: "fecha_invalida",
+          mensaje: "fecha_hora debe ser una fecha y horario válidos en formato AAAA-MM-DDTHH:MM"
+        })
+
       {:error, :vuelo_ya_existe} ->
         json_response(conn, 409, %{
           error: "vuelo_ya_existe",
@@ -83,6 +89,12 @@ defmodule LevantarVuelo.Web.Router do
           mensaje:
             "Se requiere usuario_id, origen, destino, fecha_inicio y fecha_fin (con fecha_inicio <= fecha_fin)"
         })
+
+      {:error, :fecha_invalida} ->
+        json_response(conn, 400, %{
+          error: "fecha_invalida",
+          mensaje: "fecha_inicio y fecha_fin deben ser fechas válidas en formato AAAA-MM-DD"
+        })
     end
   end
 
@@ -114,17 +126,20 @@ defmodule LevantarVuelo.Web.Router do
     usuario_id = params["usuario_id"]
     idempotency_key = params["idempotency_key"]
 
-    # Un asiento con "tipo_asiento", o varios con "asientos": {"ventana": 2, "pasillo": 1}
-    resultado =
+    # Un asiento con "tipo_asiento", o varios con "asientos":
+    #   {"ventana": 2, "pasillo": 1}  o  [{"tipo_asiento": "ventana", "cantidad": 2}, {"tipo_asiento": null}]
+    # Un tipo_asiento null (o ausente) pide un asiento sin preferencia: el vuelo asigna el que quede.
+    seleccion =
       case {params["asientos"], params["tipo_asiento"]} do
-        {nil, tipo_asiento} ->
-          Vuelo.comprar(vuelo_id, usuario_id, tipo_asiento || "ventana", idempotency_key)
+        {nil, tipo_asiento} -> {:ok, tipo_asiento}
+        {asientos, nil} when is_map(asientos) or is_list(asientos) -> {:ok, asientos}
+        _ -> :error
+      end
 
-        {asientos, nil} when is_map(asientos) ->
-          Vuelo.comprar(vuelo_id, usuario_id, asientos, idempotency_key)
-
-        _ ->
-          {:error, :asientos_invalidos}
+    resultado =
+      case seleccion do
+        {:ok, pedido} -> Vuelo.comprar(vuelo_id, usuario_id, pedido, idempotency_key)
+        :error -> {:error, :asientos_invalidos}
       end
 
     case resultado do
@@ -132,9 +147,11 @@ defmodule LevantarVuelo.Web.Router do
         json_response(conn, 200, %{status: "confirmada", compra: compra})
 
       {:error, :sin_cupo_del_tipo} ->
+        {:ok, pedido} = seleccion
+
         json_response(conn, 409, %{
           error: "sin_cupo_del_tipo",
-          solicitado: params["asientos"] || %{(params["tipo_asiento"] || "ventana") => 1},
+          solicitado: Vuelo.detalle_solicitado(pedido),
           disponibles: disponibles_actuales(vuelo_id),
           mensaje: "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
         })
@@ -143,13 +160,14 @@ defmodule LevantarVuelo.Web.Router do
         json_response(conn, 400, %{
           error: "asientos_invalidos",
           mensaje:
-            "Enviar tipo_asiento (un asiento) o asientos (cantidades enteras positivas por tipo), no ambos"
+            "Enviar tipo_asiento (un asiento; null = sin preferencia) o asientos " <>
+              "(cantidades enteras positivas por tipo, o lista de {tipo_asiento, cantidad}), no ambos"
         })
 
       {:error, :tipo_asiento_invalido} ->
         json_response(conn, 400, %{
           error: "tipo_asiento_invalido",
-          mensaje: "tipo_asiento debe ser ventana, pasillo o entre_asientos"
+          mensaje: "El tipo de asiento debe ser ventana, pasillo, entre_asientos o null (sin preferencia)"
         })
 
       {:error, :idempotency_key_en_conflicto} ->
