@@ -156,8 +156,10 @@ defmodule LevantarVuelo.Vuelo do
 
   @doc """
   Retorna el catálogo unificado de vuelos activos en RAM e históricos en ETS.
+  Acepta un mapa de filtros opcionales: origen, destino, estado, min_ventana,
+  min_pasillo, min_entre_asientos.
   """
-  def listar do
+  def listar(filtros \\ %{}) do
     pids = :pg.get_members(:pg, :vuelos_activos)
 
     activos =
@@ -170,8 +172,11 @@ defmodule LevantarVuelo.Vuelo do
         end
       end)
       |> Enum.reject(&is_nil/1)
+      |> Enum.filter(&aplicar_filtros(&1, filtros))
 
-    historicos = VuelosHistoricos.listar()
+    historicos =
+      VuelosHistoricos.listar()
+      |> Enum.filter(&aplicar_filtros(&1, filtros))
 
     %{
       vuelos_activos: activos,
@@ -180,6 +185,23 @@ defmodule LevantarVuelo.Vuelo do
       total_historicos: length(historicos)
     }
   end
+
+  defp aplicar_filtros(vuelo, filtros) do
+    disponibles = Map.get(vuelo, :disponibles) || %{}
+
+    cumple_campo?(filtros[:origen], Map.get(vuelo, :origen)) and
+      cumple_campo?(filtros[:destino], Map.get(vuelo, :destino)) and
+      cumple_campo?(filtros[:estado], to_string(Map.get(vuelo, :estado))) and
+      cumple_minimo?(filtros[:min_ventana], Map.get(disponibles, :ventana, 0)) and
+      cumple_minimo?(filtros[:min_pasillo], Map.get(disponibles, :pasillo, 0)) and
+      cumple_minimo?(filtros[:min_entre_asientos], Map.get(disponibles, :entre_asientos, 0))
+  end
+
+  defp cumple_campo?(nil, _), do: true
+  defp cumple_campo?(esperado, valor), do: valor == esperado
+
+  defp cumple_minimo?(nil, _), do: true
+  defp cumple_minimo?(minimo, disponible), do: disponible >= minimo
 
   @doc """
   Crea una alerta de ruta y rango de fechas [fecha_inicio, fecha_fin] para un usuario en Suscripciones.

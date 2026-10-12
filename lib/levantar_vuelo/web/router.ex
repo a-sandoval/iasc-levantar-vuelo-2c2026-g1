@@ -221,16 +221,13 @@ defmodule LevantarVuelo.Web.Router do
   get "/vuelos" do
     conn = fetch_query_params(conn)
     filtros = extraer_filtros(conn.query_params)
-    catalogo = Vuelo.listar()
-
-    activos = Enum.filter(catalogo.vuelos_activos, &aplicar_filtros(&1, filtros))
-    historicos = Enum.filter(catalogo.vuelos_historicos, &aplicar_filtros(&1, filtros))
+    catalogo = Vuelo.listar(filtros)
 
     json_response(conn, 200, %{
-      vuelos_activos: Enum.map(activos, &VueloView.publico/1),
-      vuelos_historicos: Enum.map(historicos, &VueloView.publico/1),
-      total_activos: length(activos),
-      total_historicos: length(historicos)
+      vuelos_activos: Enum.map(catalogo.vuelos_activos, &VueloView.publico/1),
+      vuelos_historicos: Enum.map(catalogo.vuelos_historicos, &VueloView.publico/1),
+      total_activos: catalogo.total_activos,
+      total_historicos: catalogo.total_historicos
     })
   end
 
@@ -325,20 +322,4 @@ defmodule LevantarVuelo.Web.Router do
     end
   end
 
-  defp aplicar_filtros(vuelo, filtros) do
-    disponibles = Map.get(vuelo, :disponibles) || %{}
-
-    cumple_campo?(filtros.origen, Map.get(vuelo, :origen)) and
-      cumple_campo?(filtros.destino, Map.get(vuelo, :destino)) and
-      cumple_campo?(filtros.estado, to_string(Map.get(vuelo, :estado))) and
-      cumple_minimo?(filtros.min_ventana, Map.get(disponibles, :ventana, 0)) and
-      cumple_minimo?(filtros.min_pasillo, Map.get(disponibles, :pasillo, 0)) and
-      cumple_minimo?(filtros.min_entre_asientos, Map.get(disponibles, :entre_asientos, 0))
-  end
-
-  defp cumple_campo?(nil, _), do: true
-  defp cumple_campo?(esperado, valor), do: valor == esperado
-
-  defp cumple_minimo?(nil, _), do: true
-  defp cumple_minimo?(minimo, disponible), do: disponible >= minimo
 end
