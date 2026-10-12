@@ -586,6 +586,49 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["vuelo"]["id"] == historico_id
     end
 
+    test "GET /vuelos no expone compras en ningún vuelo" do
+      vuelo_id = "VUELO-SIN-COMPRAS-#{System.unique_integer([:positive])}"
+
+      conn(:post, "/vuelos", Jason.encode!(%{
+        "id" => vuelo_id,
+        "origen" => "EZE", "destino" => "MAD",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      conn(:post, "/reservas", Jason.encode!(%{
+        "vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "ventana"
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      # El vuelo agotó y pasó a histórico
+      conn = conn(:get, "/vuelos") |> Router.call(@opts)
+      response = Jason.decode!(conn.resp_body)
+      todos = response["vuelos_activos"] ++ response["vuelos_historicos"]
+      assert Enum.all?(todos, fn v -> not Map.has_key?(v, "compras") end)
+    end
+
+    test "GET /vuelos/:id no expone compras" do
+      vuelo_id = "VUELO-ID-SIN-COMPRAS-#{System.unique_integer([:positive])}"
+
+      conn(:post, "/vuelos", Jason.encode!(%{
+        "id" => vuelo_id,
+        "origen" => "EZE", "destino" => "MAD",
+        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
+      }))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+      assert conn.status == 200
+      vuelo = Jason.decode!(conn.resp_body)["vuelo"]
+      refute Map.has_key?(vuelo, "compras")
+    end
+
     test "GET /vuelos/:id responde 404 Not Found si no existe en memoria ni en histórico" do
       conn = conn(:get, "/vuelos/NUNCA-EXISTIO-404") |> Router.call(@opts)
       assert conn.status == 404

@@ -13,6 +13,7 @@ defmodule LevantarVuelo.Web.Router do
 
   alias LevantarVuelo.Vuelo
   alias LevantarVuelo.Web.SseController
+  alias LevantarVuelo.Web.VueloView
 
   plug Plug.Logger
   plug Plug.Parsers,
@@ -33,7 +34,7 @@ defmodule LevantarVuelo.Web.Router do
       {:ok, estado} ->
         json_response(conn, 201, %{
           status: "vuelo_publicado",
-          vuelo: serializar(estado)
+          vuelo: VueloView.publico(estado)
         })
 
       {:error, :parametros_invalidos} ->
@@ -226,8 +227,8 @@ defmodule LevantarVuelo.Web.Router do
     historicos = Enum.filter(catalogo.vuelos_historicos, &aplicar_filtros(&1, filtros))
 
     json_response(conn, 200, %{
-      vuelos_activos: Enum.map(activos, &serializar/1),
-      vuelos_historicos: Enum.map(historicos, &serializar/1),
+      vuelos_activos: Enum.map(activos, &VueloView.publico/1),
+      vuelos_historicos: Enum.map(historicos, &VueloView.publico/1),
       total_activos: length(activos),
       total_historicos: length(historicos)
     })
@@ -239,7 +240,7 @@ defmodule LevantarVuelo.Web.Router do
       {:ok, origen_datos, vuelo} ->
         json_response(conn, 200, %{
           origen_datos: to_string(origen_datos),
-          vuelo: serializar(vuelo)
+          vuelo: VueloView.completo(vuelo)
         })
 
       {:error, :vuelo_no_encontrado} ->
@@ -256,7 +257,7 @@ defmodule LevantarVuelo.Web.Router do
       {:ok, origen_datos, vuelo} ->
         json_response(conn, 200, %{
           origen_datos: to_string(origen_datos),
-          vuelo: serializar(vuelo)
+          vuelo: VueloView.publico(vuelo)
         })
 
       {:error, :vuelo_no_encontrado} ->
@@ -340,20 +341,4 @@ defmodule LevantarVuelo.Web.Router do
 
   defp cumple_minimo?(nil, _), do: true
   defp cumple_minimo?(minimo, disponible), do: disponible >= minimo
-
-  defp serializar(data) when is_struct(data) do
-    data
-    |> Map.from_struct()
-    |> Map.delete(:idempotencias)
-    |> serializar()
-  end
-
-  defp serializar(data) when is_map(data) do
-    data
-    |> Map.delete("idempotencias")
-    |> Map.delete(:idempotencias)
-    |> Map.new(fn {k, v} -> {to_string(k), serializar(v)} end)
-  end
-
-  defp serializar(data), do: data
 end
