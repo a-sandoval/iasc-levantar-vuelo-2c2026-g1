@@ -82,6 +82,35 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
       assert %{origen: "EZE", destino: "MAD", fecha_inicio: "2026-12-01", fecha_fin: "2026-12-31"} in alertas
     end
 
+    test "limpiar_vencidas elimina solo las alertas cuyo rango de fechas ya terminó" do
+      usuario = "user_gc_alertas_#{System.unique_integer([:positive])}"
+      hoy = ~D[2030-06-15]
+
+      # Terminó hace más de un día: vencida
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-06-01", "2030-06-13")
+      # Terminó ayer: todavía dentro del margen de un día
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-06-01", "2030-06-14")
+      # Termina hoy y en el futuro: vigentes
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-06-15", "2030-06-15")
+      Suscripciones.guardar(usuario, "GCA", "GCB", "2030-07-01", "2030-07-31")
+
+      # Con una fecha anterior a todas no se elimina nada de este usuario
+      Suscripciones.limpiar_vencidas(~D[2030-01-01])
+      assert length(Suscripciones.listar_por_usuario(usuario)) == 4
+
+      assert Suscripciones.limpiar_vencidas(hoy) >= 1
+
+      fines = Suscripciones.listar_por_usuario(usuario) |> Enum.map(& &1.fecha_fin) |> Enum.sort()
+      assert fines == ["2030-06-14", "2030-06-15", "2030-07-31"]
+
+      # La alerta vencida ya no recibe avisos; las vigentes sí
+      assert usuario in Suscripciones.buscar_suscriptores("GCA", "GCB", "2030-06-15T10:00")
+      assert Suscripciones.buscar_suscriptores("GCA", "GCB", "2030-06-10T10:00") == [usuario]
+
+      Suscripciones.limpiar_vencidas(~D[2030-06-16])
+      assert Suscripciones.buscar_suscriptores("GCA", "GCB", "2030-06-10T10:00") == []
+    end
+
     test "la creación de alertas es idempotente (no duplica suscripciones idénticas en el G-Set)" do
       usuario = "user_idem_#{System.unique_integer([:positive])}"
       Suscripciones.guardar(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")

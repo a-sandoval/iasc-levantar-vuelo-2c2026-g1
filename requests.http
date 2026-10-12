@@ -64,7 +64,7 @@ Content-Type: application/json
 }
 
 ### 6b. Comprar Varios Asientos en un Solo Pedido (todos o ninguno)
-# Con el vuelo del paso 3 (1 ventana + 1 pasillo) y la ventana ya vendida, responde 409
+# Con el vuelo del paso 2 (1 ventana + 1 pasillo) y la ventana ya vendida, responde 409
 # sin comprar nada e informa el cupo disponible. Publicar un vuelo con más cupo para ver el 200.
 POST {{host}}/reservas
 Content-Type: application/json
@@ -78,7 +78,7 @@ Content-Type: application/json
 
 ### 6c. Comprar Sin Preferencia de Asiento (tipo_asiento null)
 # El vuelo asigna un asiento de los que queden (primero entre_asientos, después pasillo, por
-# último ventana) y la respuesta informa cuál tocó. Con el vuelo del paso 3 se lleva el pasillo,
+# último ventana) y la respuesta informa cuál tocó. Con el vuelo del paso 2 se lleva el pasillo,
 # que es el último asiento: el vuelo cierra y el paso 8 responde 410.
 # Omitir tipo_asiento equivale a null. Para combinar con tipos elegidos, usar la lista:
 # "asientos": [{"tipo_asiento": "ventana", "cantidad": 1}, {"tipo_asiento": null, "cantidad": 2}]
@@ -133,3 +133,88 @@ GET {{host}}/vuelos/VUELO-INEXISTENTE-999
 # curl -N -H "Accept: text/event-stream" "{{host}}/notificaciones/stream?usuario_id=pedro"
 GET {{host}}/notificaciones/stream?usuario_id=pedro
 Accept: text/event-stream
+
+### 13. Publicar Vuelo con Más Cupo (lo usan los pasos 14 a 16)
+POST {{host}}/vuelos
+Content-Type: application/json
+
+{
+  "id": "{{vuelo_id}}-MIXTO",
+  "origen": "EZE",
+  "destino": "MAD",
+  "tipo_avion": "Airbus 320",
+  "fecha_hora": "2026-11-20T09:15",
+  "asientos": {
+    "ventana": 2,
+    "pasillo": 2,
+    "entre_asientos": 1
+  },
+  "tiempo_oferta_ms": 120000
+}
+
+### 14. Comprar con Lista: Tipos Elegidos + Sin Preferencia (200 OK)
+# Pide 1 ventana y 2 asientos de cualquier tipo. La respuesta trae en "asientos" lo asignado
+# (1 ventana, 1 entre_asientos y 1 pasillo) y en "solicitado" el pedido original.
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}-MIXTO",
+  "usuario_id": "grupo",
+  "asientos": [
+    {"tipo_asiento": "ventana", "cantidad": 1},
+    {"tipo_asiento": null, "cantidad": 2}
+  ],
+  "idempotency_key": "k-grupo-1"
+}
+
+### 15. Idempotency Key Reutilizada por Otro Usuario (409 Conflict)
+# La key del paso 14 pertenece a "grupo": otro usuario no recibe esa compra.
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}-MIXTO",
+  "usuario_id": "intruso",
+  "tipo_asiento": "pasillo",
+  "idempotency_key": "k-grupo-1"
+}
+
+### 16. Tipo de Asiento Inexistente (400 Bad Request)
+POST {{host}}/reservas
+Content-Type: application/json
+
+{
+  "vuelo_id": "{{vuelo_id}}-MIXTO",
+  "usuario_id": "lucia",
+  "tipo_asiento": "business"
+}
+
+### 17. Publicar Vuelo con Fecha Inválida (400 Bad Request)
+# fecha_hora debe ser una fecha y horario reales en formato AAAA-MM-DDTHH:MM
+POST {{host}}/vuelos
+Content-Type: application/json
+
+{
+  "origen": "EZE",
+  "destino": "MAD",
+  "tipo_avion": "Boeing 737",
+  "fecha_hora": "15/11/2026 14:30",
+  "asientos": {
+    "ventana": 1
+  },
+  "tiempo_oferta_ms": 120000
+}
+
+### 18. Crear Alerta con Fecha Inválida (400 Bad Request)
+# Las fechas deben ser días reales en formato AAAA-MM-DD (noviembre tiene 30 días)
+POST {{host}}/alertas
+Content-Type: application/json
+
+{
+  "usuario_id": "pedro",
+  "origen": "EZE",
+  "destino": "MAD",
+  "fecha_inicio": "2026-11-01",
+  "fecha_fin": "2026-11-31"
+}

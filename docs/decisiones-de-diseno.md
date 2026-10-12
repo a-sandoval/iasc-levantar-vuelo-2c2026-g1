@@ -77,7 +77,7 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 **Motivo.** Un vuelo cerrado ya no cambia, así que no necesita un proceso. Terminarlo libera recursos, y el histórico permite responder "el vuelo cerró" (410) en lugar de "no existe" (404).
 
-**Consecuencias.** El histórico crece sin límite: no hay limpieza.
+**Consecuencias.** El histórico no se limpia, a propósito: es el registro de lo vendido en cada vuelo y lo que permite responder consultas y reintentos sobre vuelos ya cerrados. Crece con la cantidad de vuelos publicados, no con el tráfico.
 
 ## 7. Reintentos seguros con clave de idempotencia
 
@@ -96,7 +96,9 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 **Motivo.** El enunciado pide alertas por "fecha y/o mes" de interés. Un rango cubre los dos casos con una sola regla: un día es un rango de un día y un mes es un rango de un mes. Se descartó la alternativa de que la alerta existiera solo mientras dura una conexión, porque el usuario dejaría de recibir avisos al desconectarse.
 
-**Consecuencias.** El rango es obligatorio: no se puede crear una alerta solo por ruta. Las alertas no se pueden borrar. Solo se notifican vuelos publicados después de creada la alerta.
+**Consecuencias.** El rango es obligatorio: no se puede crear una alerta solo por ruta. Solo se notifican vuelos publicados después de creada la alerta.
+
+**Vencimiento de alertas.** El usuario no puede borrar una alerta, pero las alertas vencen solas: cuando su rango de fechas ya terminó, ningún vuelo futuro puede coincidir con ella, y el proceso de limpieza la elimina (con un día de margen, porque las fechas de los vuelos no llevan zona horaria). Igual que con las notificaciones, la regla depende solo de un dato de la propia alerta (`fecha_fin`), así que cada réplica puede aplicarla por su cuenta y todas llegan al mismo resultado.
 
 ## 9. Notificaciones por Server-Sent Events con entrega diferida
 
@@ -111,11 +113,11 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 - Cada notificación lleva su instante de vencimiento (`expira_en`). El aviso de publicación vence al terminar la oferta más un margen de retención; el de cierre, pasado ese margen desde el cierre. El margen existe para que quien se reconecta poco después todavía reciba el aviso.
 - La marca de leída hereda el vencimiento de su notificación.
 - Una entrada vencida se ignora al calcular las pendientes, se haya borrado o no. Por eso borrar la marca de leída no puede revivir la notificación.
-- Un proceso (`LimpiadorNotificaciones`) elimina periódicamente las entradas vencidas de las dos tablas.
+- Un proceso (`Limpiador`) elimina periódicamente las entradas vencidas de las dos tablas.
 
 Como la regla depende solo de un dato que viaja con la notificación, cada réplica puede aplicarla por su cuenta y todas llegan al mismo resultado sin coordinarse, lo que la hace compatible con la replicación de la decisión 11. La retención (10 minutos) y el intervalo de limpieza (1 minuto) son configurables.
 
-**Consecuencias.** Quien se conecta después de vencido un aviso no lo recibe. La limpieza cubre las notificaciones; el histórico de vuelos y las alertas siguen sin limpiarse.
+**Consecuencias.** Quien se conecta después de vencido un aviso no lo recibe. El mismo proceso limpia las alertas vencidas (decisión 8); el histórico de vuelos se conserva (decisión 6).
 
 ## 10. Todo el estado en memoria
 

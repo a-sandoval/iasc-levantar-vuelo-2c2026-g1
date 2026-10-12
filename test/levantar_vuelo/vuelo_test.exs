@@ -21,6 +21,28 @@ defmodule LevantarVuelo.VueloTest do
     }
   end
 
+  # Registra en :pg un proceso que se hace pasar por el actor del vuelo y falla
+  # apenas recibe una llamada, como un actor que se cae en medio de una compra.
+  defp registrar_actor_que_falla(vuelo_id) do
+    test_pid = self()
+
+    pid =
+      spawn(fn ->
+        :pg.join(:pg, {:vuelo, vuelo_id}, self())
+        send(test_pid, :actor_registrado)
+
+        receive do
+          {:"$gen_call", _from, _mensaje} -> exit(:falla_simulada)
+        end
+      end)
+
+    receive do
+      :actor_registrado -> pid
+    after
+      1000 -> flunk("el actor simulado no se registró")
+    end
+  end
+
   # Espera a que el supervisor levante un nuevo actor para el vuelo
   defp esperar_reinicio(vuelo_id, pid_anterior, intentos \\ 50) do
     case Vuelo.donde_esta(vuelo_id) do
@@ -350,6 +372,15 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles.ventana == 1
       assert map_size(estado.compras) == 1
+    end
+
+    test "comprar/4 responde :no_disponible si el actor del vuelo se cae durante la compra" do
+      vuelo_id = "VUE-CAIDO-#{System.unique_integer([:positive])}"
+      pid = registrar_actor_que_falla(vuelo_id)
+      assert {:ok, ^pid} = Vuelo.donde_esta(vuelo_id)
+
+      # No se propaga la caída a quien compra, ni se confunde con un vuelo cerrado o inexistente
+      assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
     end
 
     test "si el actor falla, se reinicia conservando ventas, cupo y vencimiento" do

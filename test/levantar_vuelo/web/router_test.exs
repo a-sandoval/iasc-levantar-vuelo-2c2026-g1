@@ -478,6 +478,36 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert Jason.decode!(reintento.resp_body) == Jason.decode!(ultima.resp_body)
     end
 
+    test "responde 503 Service Unavailable si el actor del vuelo se cae durante la compra" do
+      vuelo_id = "VUELO-CAIDO-#{System.unique_integer([:positive])}"
+      test_pid = self()
+
+      # Proceso que se hace pasar por el actor del vuelo y falla al recibir la compra
+      spawn(fn ->
+        :pg.join(:pg, {:vuelo, vuelo_id}, self())
+        send(test_pid, :actor_registrado)
+
+        receive do
+          {:"$gen_call", _from, _mensaje} -> exit(:falla_simulada)
+        end
+      end)
+
+      assert_receive :actor_registrado, 1000
+
+      conn =
+        conn(:post, "/reservas", Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "u1",
+            "tipo_asiento" => "ventana",
+            "idempotency_key" => "k-503"
+        }))
+        |> put_req_header("content-type", "application/json")
+        |> Router.call(@opts)
+
+      assert conn.status == 503
+      assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_disponible"
+    end
+
     test "Two-Step Fallback en POST /reservas responde 410 Gone si el vuelo ya cerró y está en histórico", %{vuelo_id: vuelo_id} do
       # Comprar ambos asientos para agotar el vuelo
       conn(:post, "/reservas", Jason.encode!(%{"vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "ventana"}))

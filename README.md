@@ -1,6 +1,6 @@
 # Levantar Vuelo — Plataforma Distribuida de Pasajes en Tiempo Real
 
-> **Trabajo Práctico de Arquitecturas Concurrentes y Distribuidas (IASC)**  
+> **Trabajo Práctico de Implementación de Arquitecturas de Software Concurrentes (IASC)**  
 > **2C 2026 — Grupo 1**  
 > Implementado en **Elixir / OTP 27** sobre la máquina virtual BEAM.
 
@@ -412,6 +412,7 @@ Disponés de 3 vías adicionales para validar la solución completa:
    # O especificando URL alternativa:
    ./scripts/smoke_test.sh http://localhost:4000
    ```
+   También hay una prueba de concurrencia con varios compradores en consolas distintas (`carrera_publicar.sh` y `carrera_comprador.sh`). El uso de todos los scripts está en [`scripts/README.md`](./scripts/README.md).
 2. **Colección de Postman:**
    Importar el archivo [`levantar_vuelo.postman_collection.json`](./levantar_vuelo.postman_collection.json) (v2.1). Cuenta con todas las peticiones numeradas en secuencia, cuerpos en formato `JSON` nativo y variables parametrizadas (`{{base_url}}`, `{{vuelo_id}}`).
 3. **Cliente REST de VS Code / IDE:**
