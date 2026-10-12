@@ -20,7 +20,7 @@ defmodule LevantarVuelo.Web.VueloView do
     |> serializar()
   end
 
-  @doc "Serializa el vuelo sin idempotencias. Para el endpoint de reservas."
+  @doc "Serializa el vuelo incluyendo compras, sin idempotencias. Para el endpoint de reservas."
   def completo(vuelo) when is_struct(vuelo) do
     vuelo
     |> Map.from_struct()
