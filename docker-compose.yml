@@ -1,0 +1,69 @@
+services:
+  nodo1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nodo1
+    hostname: nodo1
+    environment:
+      - RELEASE_DISTRIBUTION=sname
+      - RELEASE_NODE=nodo1@nodo1
+      - RELEASE_COOKIE=levantar_vuelo_cluster_secret
+      - PORT=4001
+      - CLUSTER_NODES=nodo1@nodo1,nodo2@nodo2,nodo3@nodo3
+      - RA_DATA_DIR=/var/lib/ra
+    ports:
+      - "4001:4001"
+    volumes:
+      - ra_data_nodo1:/var/lib/ra
+    networks:
+      - cluster_net
+
+  nodo2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nodo2
+    hostname: nodo2
+    environment:
+      - RELEASE_DISTRIBUTION=sname
+      - RELEASE_NODE=nodo2@nodo2
+      - RELEASE_COOKIE=levantar_vuelo_cluster_secret
+      - PORT=4002
+      - CLUSTER_NODES=nodo1@nodo1,nodo2@nodo2,nodo3@nodo3
+      - RA_DATA_DIR=/var/lib/ra
+    ports:
+      - "4002:4002"
+    volumes:
+      - ra_data_nodo2:/var/lib/ra
+    networks:
+      - cluster_net
+
+  nodo3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nodo3
+    hostname: nodo3
+    environment:
+      - RELEASE_DISTRIBUTION=sname
+      - RELEASE_NODE=nodo3@nodo3
+      - RELEASE_COOKIE=levantar_vuelo_cluster_secret
+      - PORT=4003
+      - CLUSTER_NODES=nodo1@nodo1,nodo2@nodo2,nodo3@nodo3
+      - RA_DATA_DIR=/var/lib/ra
+    ports:
+      - "4003:4003"
+    volumes:
+      - ra_data_nodo3:/var/lib/ra
+    networks:
+      - cluster_net
+
+volumes:
+  ra_data_nodo1:
+  ra_data_nodo2:
+  ra_data_nodo3:
+
+networks:
+  cluster_net:
+    driver: bridge

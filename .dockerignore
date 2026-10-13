@@ -1,0 +1,10 @@
+_build
+deps
+.git
+.elixir_ls
+*.log
+docker-compose.yml
+Dockerfile
+README.md
+data
+test
