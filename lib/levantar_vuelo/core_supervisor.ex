@@ -20,6 +20,7 @@ defmodule LevantarVuelo.CoreSupervisor do
     children = [
       LevantarVuelo.Store.LocalStore,
       LevantarVuelo.Store.GarbageCollector,
+      LevantarVuelo.Store.Reconciler,
       {Registry, keys: :unique, name: LevantarVuelo.VuelosRegistry},
       LevantarVuelo.VuelosSupervisor
     ]

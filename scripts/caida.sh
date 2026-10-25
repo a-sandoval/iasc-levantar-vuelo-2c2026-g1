@@ -79,10 +79,20 @@ esperar_activo() {
 
 # Ventanas disponibles y cantidad de compras registradas según la última consulta del vuelo
 cupo() { echo "$CUERPO" | grep -o '"disponibles":{[^}]*}' | grep -o '"ventana":[0-9]*' | cut -d: -f2; }
-compras() { echo "$CUERPO" | grep -o '"usuario_id":"[^"]*"' | wc -l | tr -d ' '; }
+compras() {
+  local res
+  res=$(curl -s "$HOST/vuelos/$VUELO/reservas")
+  echo "$res" | grep -o '"usuario_id":"[^"]*"' | wc -l | tr -d ' '
+}
 
 matar_vuelo() {
-  elixir --sname "caida_cli_$RANDOM" "$RAIZ/scripts/matar_vuelo.exs" "$NODO" "$VUELO" "$@" 2>&1
+  local veces="${1:-1}"
+  local intervalo="${2:-0}"
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^$NODO$"; then
+    docker exec "$NODO" /app/bin/levantar_vuelo rpc "for _ <- 1..$veces do case LevantarVuelo.Vuelo.donde_esta(\"$VUELO\") do {:ok, pid} -> Process.exit(pid, :kill); IO.puts(\"MATADO #{inspect(pid)}\"); :error -> IO.puts(\"SIN_PROCESO\"); otro -> IO.puts(\"ERROR: #{inspect(otro)}\") end; if $veces > 1 and $intervalo > 0, do: Process.sleep($intervalo) end" 2>&1
+  else
+    elixir --sname "caida_cli_$RANDOM" "$RAIZ/scripts/matar_vuelo.exs" "$NODO" "$VUELO" "$@" 2>&1
+  fi
 }
 
 comprar() {

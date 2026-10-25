@@ -129,12 +129,39 @@ defmodule LevantarVuelo.Web.Router do
 
     # Un asiento con "tipo_asiento", o varios con "asientos":
     #   {"ventana": 2, "pasillo": 1}  o  [{"tipo_asiento": "ventana", "cantidad": 2}, {"tipo_asiento": null}]
+    # Opcionalmente se acepta "cantidad" junto con "tipo_asiento": {"tipo_asiento": "ventana", "cantidad": 2}
     # Un tipo_asiento null (o ausente) pide un asiento sin preferencia: el vuelo asigna el que quede.
     seleccion =
       case {params["asientos"], params["tipo_asiento"]} do
-        {nil, tipo_asiento} -> {:ok, tipo_asiento}
-        {asientos, nil} when is_map(asientos) or is_list(asientos) -> {:ok, asientos}
-        _ -> :error
+        {nil, tipo_asiento} when not is_nil(tipo_asiento) ->
+          case params["cantidad"] do
+            cant when is_integer(cant) and cant > 1 ->
+              {:ok, %{tipo_asiento => cant}}
+
+            cant when is_binary(cant) ->
+              case Integer.parse(cant) do
+                {num, ""} when num > 1 -> {:ok, %{tipo_asiento => num}}
+                _ -> {:ok, tipo_asiento}
+              end
+
+            _ ->
+              {:ok, tipo_asiento}
+          end
+
+        {nil, nil} ->
+          case params["cantidad"] do
+            cant when is_integer(cant) and cant > 1 ->
+              {:ok, [%{"tipo_asiento" => nil, "cantidad" => cant}]}
+
+            _ ->
+              {:ok, nil}
+          end
+
+        {asientos, nil} when is_map(asientos) or is_list(asientos) ->
+          {:ok, asientos}
+
+        _ ->
+          :error
       end
 
     resultado =

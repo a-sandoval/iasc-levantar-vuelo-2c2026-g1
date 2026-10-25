@@ -24,7 +24,10 @@ PEDIDO="${3:-1}"
 HOST="${4:-http://localhost:4000}"
 
 TIPOS="ventana pasillo entre_asientos"
-declare -A pide=([ventana]=0 [pasillo]=0 [entre_asientos]=0 [null]=0)
+pide_ventana=0
+pide_pasillo=0
+pide_entre_asientos=0
+pide_null=0
 
 # --- Interpretar el pedido ---
 case "$PEDIDO" in
@@ -33,45 +36,50 @@ case "$PEDIDO" in
     for item in "${items[@]}"; do
       tipo="${item%%:*}"
       cantidad="${item##*:}"
-      case "$tipo" in
-        ventana | pasillo | entre_asientos) ;;
-        cualquiera | null) tipo="null" ;;
-        *) echo "Tipo de asiento desconocido: '$tipo'. $USO"; exit 1 ;;
-      esac
       case "$cantidad" in
         '' | *[!0-9]*) echo "Cantidad inválida en '$item'. $USO"; exit 1 ;;
       esac
-      pide[$tipo]=$((pide[$tipo] + cantidad))
+      case "$tipo" in
+        ventana) pide_ventana=$((pide_ventana + cantidad)) ;;
+        pasillo) pide_pasillo=$((pide_pasillo + cantidad)) ;;
+        entre_asientos) pide_entre_asientos=$((pide_entre_asientos + cantidad)) ;;
+        cualquiera | null) pide_null=$((pide_null + cantidad)) ;;
+        *) echo "Tipo de asiento desconocido: '$tipo'. $USO"; exit 1 ;;
+      esac
     done
     ;;
   *)
-    pide[null]=$PEDIDO
+    pide_null=$PEDIDO
     ;;
 esac
 
 total_pedido() {
-  echo $((pide[ventana] + pide[pasillo] + pide[entre_asientos] + pide[null]))
+  echo $((pide_ventana + pide_pasillo + pide_entre_asientos + pide_null))
 }
 
 describir_pedido() {
   local partes=""
-  for tipo in $TIPOS; do
-    if [ "${pide[$tipo]}" -gt 0 ]; then partes="$partes${partes:+,}$tipo:${pide[$tipo]}"; fi
-  done
-  if [ "${pide[null]}" -gt 0 ]; then partes="$partes${partes:+,}cualquiera:${pide[null]}"; fi
+  if [ "$pide_ventana" -gt 0 ]; then partes="$partes${partes:+,}ventana:$pide_ventana"; fi
+  if [ "$pide_pasillo" -gt 0 ]; then partes="$partes${partes:+,}pasillo:$pide_pasillo"; fi
+  if [ "$pide_entre_asientos" -gt 0 ]; then partes="$partes${partes:+,}entre_asientos:$pide_entre_asientos"; fi
+  if [ "$pide_null" -gt 0 ]; then partes="$partes${partes:+,}cualquiera:$pide_null"; fi
   echo "$partes"
 }
 
 # Lista JSON de ítems {tipo_asiento, cantidad}; "cualquiera" se envía como tipo_asiento null
 pedido_json() {
   local partes=""
-  for tipo in $TIPOS; do
-    if [ "${pide[$tipo]}" -gt 0 ]; then
-      partes="$partes${partes:+, }{\"tipo_asiento\": \"$tipo\", \"cantidad\": ${pide[$tipo]}}"
-    fi
-  done
-  if [ "${pide[null]}" -gt 0 ]; then
-    partes="$partes${partes:+, }{\"tipo_asiento\": null, \"cantidad\": ${pide[null]}}"
+  if [ "$pide_ventana" -gt 0 ]; then
+    partes="$partes${partes:+, }{\"tipo_asiento\": \"ventana\", \"cantidad\": $pide_ventana}"
+  fi
+  if [ "$pide_pasillo" -gt 0 ]; then
+    partes="$partes${partes:+, }{\"tipo_asiento\": \"pasillo\", \"cantidad\": $pide_pasillo}"
+  fi
+  if [ "$pide_entre_asientos" -gt 0 ]; then
+    partes="$partes${partes:+, }{\"tipo_asiento\": \"entre_asientos\", \"cantidad\": $pide_entre_asientos}"
+  fi
+  if [ "$pide_null" -gt 0 ]; then
+    partes="$partes${partes:+, }{\"tipo_asiento\": null, \"cantidad\": $pide_null}"
   fi
   echo "[$partes]"
 }
@@ -116,13 +124,20 @@ while true; do
       rechazados=$((rechazados + 1))
       anterior="$(describir_pedido)"
       libres=0
-      for tipo in $TIPOS; do
-        quedan=$(disponible "$cuerpo" "$tipo")
-        quedan=${quedan:-0}
-        if [ "${pide[$tipo]}" -gt "$quedan" ]; then pide[$tipo]=$quedan; fi
-        libres=$((libres + quedan - pide[$tipo]))
-      done
-      if [ "${pide[null]}" -gt "$libres" ]; then pide[null]=$libres; fi
+
+      q_v=$(disponible "$cuerpo" "ventana"); q_v=${q_v:-0}
+      if [ "$pide_ventana" -gt "$q_v" ]; then pide_ventana=$q_v; fi
+      libres=$((libres + q_v - pide_ventana))
+
+      q_p=$(disponible "$cuerpo" "pasillo"); q_p=${q_p:-0}
+      if [ "$pide_pasillo" -gt "$q_p" ]; then pide_pasillo=$q_p; fi
+      libres=$((libres + q_p - pide_pasillo))
+
+      q_e=$(disponible "$cuerpo" "entre_asientos"); q_e=${q_e:-0}
+      if [ "$pide_entre_asientos" -gt "$q_e" ]; then pide_entre_asientos=$q_e; fi
+      libres=$((libres + q_e - pide_entre_asientos))
+
+      if [ "$pide_null" -gt "$libres" ]; then pide_null=$libres; fi
 
       if [ "$(total_pedido)" -eq 0 ]; then
         echo "[$NOMBRE] Rechazado $anterior: ya no queda cupo de lo que busca"

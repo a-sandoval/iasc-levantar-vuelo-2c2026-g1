@@ -20,15 +20,17 @@ OFERTA_MS="${3:-60000}"
 HOST="${4:-http://localhost:4000}"
 
 TIPOS="ventana pasillo entre_asientos"
-declare -A publicado
+pub_ventana=0
+pub_pasillo=0
+pub_entre_asientos=0
 
 case "$ASIENTOS" in
-  *,*,*) IFS=',' read -r publicado[ventana] publicado[pasillo] publicado[entre_asientos] <<< "$ASIENTOS" ;;
-  *) publicado[ventana]=$ASIENTOS; publicado[pasillo]=$ASIENTOS; publicado[entre_asientos]=$ASIENTOS ;;
+  *,*,*) IFS=',' read -r pub_ventana pub_pasillo pub_entre_asientos <<< "$ASIENTOS" ;;
+  *) pub_ventana=$ASIENTOS; pub_pasillo=$ASIENTOS; pub_entre_asientos=$ASIENTOS ;;
 esac
 
-for tipo in $TIPOS; do
-  case "${publicado[$tipo]}" in
+for cant in "$pub_ventana" "$pub_pasillo" "$pub_entre_asientos"; do
+  case "$cant" in
     '' | *[!0-9]*) echo "ASIENTOS debe ser N o ventana,pasillo,entre_asientos. $USO"; exit 1 ;;
   esac
 done
@@ -36,10 +38,10 @@ done
 # Suma los números que encuentra en la entrada
 sumar() { grep -o '[0-9]*' | awk '{s += $1} END {print s + 0}'; }
 
-echo "Publicando $VUELO_ID con ${publicado[ventana]} ventana, ${publicado[pasillo]} pasillo y ${publicado[entre_asientos]} entre_asientos (oferta de $OFERTA_MS ms)"
+echo "Publicando $VUELO_ID con $pub_ventana ventana, $pub_pasillo pasillo y $pub_entre_asientos entre_asientos (oferta de $OFERTA_MS ms)"
 codigo=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$HOST/vuelos" \
   -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": $OFERTA_MS, \"asientos\": {\"ventana\": ${publicado[ventana]}, \"pasillo\": ${publicado[pasillo]}, \"entre_asientos\": ${publicado[entre_asientos]}}}")
+  -d "{\"id\": \"$VUELO_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": $OFERTA_MS, \"asientos\": {\"ventana\": $pub_ventana, \"pasillo\": $pub_pasillo, \"entre_asientos\": $pub_entre_asientos}}")
 
 if [ "$codigo" != "201" ]; then
   echo "No se pudo publicar (HTTP $codigo). Si el ID ya se usó, elegir otro."
@@ -51,7 +53,7 @@ until curl -s "$HOST/vuelos/$VUELO_ID" | grep -q '"origen_datos":"historico_ets"
   sleep 0.2
 done
 
-vuelo=$(curl -s "$HOST/vuelos/$VUELO_ID")
+vuelo=$(curl -s "$HOST/vuelos/$VUELO_ID/reservas")
 estado=$(echo "$vuelo" | grep -o '"estado":"[^"]*"' | head -1 | cut -d'"' -f4)
 
 # Asientos asignados en cada compra, y cupo que quedó en el vuelo
@@ -68,13 +70,22 @@ error=0
 total_restantes=0
 printf "%-16s %10s %10s %12s\n" "Tipo" "Publicado" "Vendido" "Sin vender"
 
+get_publicado() {
+  case "$1" in
+    ventana) echo "$pub_ventana" ;;
+    pasillo) echo "$pub_pasillo" ;;
+    entre_asientos) echo "$pub_entre_asientos" ;;
+  esac
+}
+
 for tipo in $TIPOS; do
+  pub=$(get_publicado "$tipo")
   vendidos=$(echo "$asignados" | grep -o "\"$tipo\":[0-9]*" | cut -d: -f2 | sumar)
   restantes=$(echo "$sin_vender" | grep -o "\"$tipo\":[0-9]*" | cut -d: -f2 | sumar)
   total_restantes=$((total_restantes + restantes))
-  printf "%-16s %10s %10s %12s\n" "$tipo" "${publicado[$tipo]}" "$vendidos" "$restantes"
+  printf "%-16s %10s %10s %12s\n" "$tipo" "$pub" "$vendidos" "$restantes"
 
-  if [ $((vendidos + restantes)) -ne "${publicado[$tipo]}" ]; then
+  if [ $((vendidos + restantes)) -ne "$pub" ]; then
     echo "ERROR: en $tipo, vendido + sin vender no coincide con lo publicado"
     error=1
   fi

@@ -51,10 +51,6 @@ ENV LC_ALL=en_US.UTF-8
 
 WORKDIR /app
 
-# Directorio de datos para WAL de Raft con permisos para nobody
-RUN mkdir -p /var/lib/ra && chown -R nobody:root /var/lib/ra /app
-VOLUME ["/var/lib/ra"]
-
 ENV MIX_ENV="prod"
 
 # Copiamos la release generada para :levantar_vuelo

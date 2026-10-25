@@ -6,6 +6,8 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 | :--- | :--- | :--- |
 | [`smoke_test.sh`](./smoke_test.sh) | Recorre todos los casos de uso de la API, uno por uno | `curl`, `jq` |
 | [`integracion.sh`](./integracion.sh) | Recorre el flujo completo y verifica cada respuesta | `curl` |
+| [`cluster_test.sh`](./cluster_test.sh) | Verifica la replicación distribuida AP entre 3 nodos (Fase 2) | `curl`, `jq` |
+| [`cluster_resiliencia.sh`](./cluster_resiliencia.sh) | Concurrencia cruzada, caída real de Docker (`docker stop/start`) y migración SSE | `curl`, `docker`, `jq` |
 | [`caida.sh`](./caida.sh) | Mata el proceso de un vuelo y verifica que se recupera sin perder ventas | `curl`, `elixir` |
 | [`ver_notificaciones.sh`](./ver_notificaciones.sh) | Muestra en vivo las notificaciones de un usuario | `curl` |
 | [`carrera.sh`](./carrera.sh) | Lanza una prueba de concurrencia completa con un solo comando | `curl` |
@@ -312,4 +314,35 @@ Termina con `OK` si, en cada tipo, lo vendido más lo que quedó sin vender coin
 - **El comprador queda en "Esperando a que se publique el vuelo".** Es lo normal hasta que se ejecuta `carrera_publicar.sh` con el mismo `VUELO_ID` y contra el mismo servidor. También queda así si el servidor no está corriendo.
 - **"No se pudo publicar (HTTP 409)".** Ese `VUELO_ID` ya se usó: elegir otro.
 - **"No se pudo publicar (HTTP 000)".** El servidor no responde en esa URL.
+
+---
+
+## `cluster_resiliencia.sh`: pruebas de resiliencia y concurrencia cruzada en Docker
+
+Evalúa los escenarios reales de clúster distribuido multi-nodo:
+
+```bash
+./scripts/cluster_resiliencia.sh [NODE1_URL] [NODE2_URL] [NODE3_URL]
+```
+
+### Qué prueba:
+1. **Concurrencia Cruzada Multi-Nodo:** Publica un vuelo en `nodo1` y lanza compradores concurrentes en paralelo desde `nodo1`, `nodo2` y `nodo3`, verificando que el actor en `nodo1` serialice las compras sin sobreventa y agote el vuelo con precisión.
+2. **Caída y Restauración de Nodo Docker Real:** Detiene abruptamente un contenedor con `docker stop nodo3`, genera mutaciones (alertas y cierre de vuelos) en `nodo1` y `nodo2`, vuelve a encender el contenedor con `docker start nodo3`, y valida que el handshake Anti-Entropy (`:pg.monitor`) recupere el 100% de los datos y responda `410 Gone` a nuevas compras sobre vuelos cerrados.
+3. **Migración de Sesión SSE entre Nodos:** Un usuario recibe una notificación pendiente al conectarse a `nodo3` (fase PULL); se genera el *tombstone* de lectura y se replica a `nodo2`. Luego el usuario se reconecta a `nodo2` y se comprueba que no recibe ninguna notificación duplicada.
+
+
+Verifica automáticamente la replicación de datos en tiempo real y la convergencia CvRDT entre 3 nodos independientes:
+
+```bash
+./scripts/cluster_test.sh [NODE1_URL] [NODE2_URL] [NODE3_URL]
+```
+
+Si se omite los argumentos, usa `http://localhost:4001`, `http://localhost:4002` y `http://localhost:4003`.
+
+### Qué prueba:
+1. **Conectividad:** Verifica que los 3 nodos estén activos y enlazados.
+2. **Replicación G-Set de Alertas:** Publica una alerta en el Nodo 1 y verifica que se consulte de inmediato en el Nodo 2 y Nodo 3.
+3. **Despacho Reactivo SSE:** Abre el stream de notificaciones en el Nodo 2, publica un vuelo en el Nodo 1 y valida la llegada en vivo del evento `vuelo_publicado` al socket del Nodo 2.
+4. **Compras y Cierre:** Compra el cupo del vuelo desde el Nodo 3, valida el aviso `vuelo_cerrado` en el Nodo 2 y verifica que el catálogo histórico (LWW) en el Nodo 1 y 2 pase a `historico_ets` con rechazo 410 Gone para compras posteriores.
+
 - **El publicador queda en "Esperando a que el vuelo cierre".** No hay compradores que agoten el vuelo; cierra solo al vencer la oferta.

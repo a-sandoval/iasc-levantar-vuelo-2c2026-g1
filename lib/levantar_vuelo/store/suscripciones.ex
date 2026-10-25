@@ -16,11 +16,10 @@ defmodule LevantarVuelo.Store.Suscripciones do
   """
   def guardar(usuario_id, origen, destino, fecha_inicio, fecha_fin) do
     ruta = {to_string(origen), to_string(destino)}
+    tupla = {ruta, to_string(usuario_id), to_string(fecha_inicio), to_string(fecha_fin)}
 
-    :ets.insert(
-      @tab_alertas,
-      {ruta, to_string(usuario_id), to_string(fecha_inicio), to_string(fecha_fin)}
-    )
+    :ets.insert(@tab_alertas, tupla)
+    LevantarVuelo.Store.Reconciler.difundir({:alerta, tupla})
 
     :ok
   end
@@ -54,6 +53,30 @@ defmodule LevantarVuelo.Store.Suscripciones do
     :ets.select_delete(@tab_alertas, [
       {{:_, :_, :_, :"$1"}, [{:<, :"$1", corte}], [true]}
     ])
+  end
+
+  @doc """
+  Exporta las alertas vigentes (cuya fecha_fin no sea anterior al día previo a `hoy`).
+  """
+  def exportar_vigentes(hoy \\ Date.utc_today()) do
+    corte = hoy |> Date.add(-1) |> Date.to_iso8601()
+
+    :ets.tab2list(@tab_alertas)
+    |> Enum.filter(fn {_ruta, _usr, _f_inicio, f_fin} -> f_fin >= corte end)
+  end
+
+  @doc """
+  Aplica la unión de conjuntos (CvRDT G-Set) con registros recibidos de otros nodos.
+  Descarta entradas vencidas y no re-difunde los datos recibidos.
+  """
+  def merge_registros(registros, hoy \\ Date.utc_today()) when is_list(registros) do
+    corte = hoy |> Date.add(-1) |> Date.to_iso8601()
+
+    for {_ruta, _usr, _f_inicio, f_fin} = tupla <- registros, f_fin >= corte do
+      :ets.insert(@tab_alertas, tupla)
+    end
+
+    :ok
   end
 
   @doc """

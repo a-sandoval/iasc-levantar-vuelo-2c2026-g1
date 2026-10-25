@@ -18,14 +18,14 @@ defmodule LevantarVuelo.Application do
     topologies = Application.get_env(:libcluster, :topologies, [])
 
     children = [
-      # 1. libcluster para formación y descubrimiento automático de la malla
-      {Cluster.Supervisor, [topologies, [name: LevantarVuelo.ClusterSupervisor]]},
-
-      # 2. Dominio de Negocio (LocalStore ETS + VuelosSupervisor)
+      # 1. Dominio de Negocio (LocalStore ETS + Reconciler + VuelosSupervisor)
       LevantarVuelo.CoreSupervisor,
 
-      # 3. Capa Web y Streaming (SseRegistry + SseDispatcher + Bandit)
-      LevantarVuelo.WebSupervisor
+      # 2. Capa Web y Streaming (SseRegistry + SseDispatcher + Bandit)
+      LevantarVuelo.WebSupervisor,
+
+      # 3. libcluster para formación y descubrimiento automático de la malla
+      {Cluster.Supervisor, [topologies, [name: LevantarVuelo.ClusterSupervisor]]}
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: LevantarVuelo.Supervisor)

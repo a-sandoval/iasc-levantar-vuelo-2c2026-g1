@@ -75,7 +75,9 @@ defmodule LevantarVuelo.Vuelo do
             {:ok, _pid} ->
               # Con ofertas muy cortas el actor puede haber cerrado: se resuelve igual vía histórico
               with {:ok, _origen_datos, estado_vuelo} <- obtener(id) do
-                SseDispatcher.publicar_evento({:vuelo_publicado, estado_vuelo})
+                ahora = System.system_time(:millisecond)
+                evento_vuelo = Map.put(estado_vuelo, :publicado_en, ahora)
+                SseDispatcher.publicar_evento({:vuelo_publicado, evento_vuelo})
                 {:ok, estado_vuelo}
               end
 
@@ -313,7 +315,7 @@ defmodule LevantarVuelo.Vuelo do
     # El core puro asume que los IDs ya fueron inyectados desde la frontera
     core_inicial = Core.new(attrs)
     instancia = attrs[:instancia]
-    ahora = System.monotonic_time(:millisecond)
+    ahora = System.system_time(:millisecond)
 
     tiempo_oferta_ms =
       attrs[:tiempo_oferta_ms] ||
@@ -373,7 +375,8 @@ defmodule LevantarVuelo.Vuelo do
         cancelar_timer(state.timer_ref)
         VuelosHistoricos.guardar(nuevo_core)
         VuelosRespaldo.borrar(nuevo_core.id)
-        emitir_broadcast({:vuelo_agotado, nuevo_core})
+        ahora = System.system_time(:millisecond)
+        emitir_broadcast({:vuelo_agotado, Map.put(nuevo_core, :cerrado_en, ahora)})
 
         # Responde al cliente y termina ordenadamente (Graceful exit)
         {:stop, :normal, {:ok, compra}, %{state | core: nuevo_core, timer_ref: nil}}
@@ -395,7 +398,8 @@ defmodule LevantarVuelo.Vuelo do
 
     VuelosHistoricos.guardar(core_expirado)
     VuelosRespaldo.borrar(core_expirado.id)
-    emitir_broadcast({:vuelo_expirado, core_expirado})
+    ahora = System.system_time(:millisecond)
+    emitir_broadcast({:vuelo_expirado, Map.put(core_expirado, :cerrado_en, ahora)})
 
     {:stop, :normal, %{state | core: core_expirado, timer_ref: nil}}
   end

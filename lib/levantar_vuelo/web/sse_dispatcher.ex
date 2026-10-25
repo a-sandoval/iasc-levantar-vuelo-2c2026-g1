@@ -42,7 +42,10 @@ defmodule LevantarVuelo.Web.SseDispatcher do
     suscriptores =
       Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino, vuelo.fecha_hora)
 
-    timestamp = System.system_time(:millisecond)
+    timestamp =
+      Map.get(vuelo, :publicado_en) ||
+        Map.get(vuelo, "publicado_en") ||
+        System.system_time(:millisecond)
 
     # El aviso de publicación deja de tener sentido cuando termina la oferta
     expira_en = timestamp + (vuelo.tiempo_oferta_ms || 0) + Notificaciones.retencion_ms()
@@ -63,8 +66,10 @@ defmodule LevantarVuelo.Web.SseDispatcher do
         expira_en: expira_en
       }
 
-      Notificaciones.registrar_recibida(notif)
-      despachar_a_registry(usuario_id, notif)
+      case Notificaciones.registrar_recibida(notif) do
+        {:ok, :nueva} -> despachar_a_registry(usuario_id, notif)
+        _ -> :ok
+      end
     end
 
     {:noreply, state}
@@ -93,7 +98,10 @@ defmodule LevantarVuelo.Web.SseDispatcher do
     destinatarios =
       Suscripciones.buscar_suscriptores(vuelo.origen, vuelo.destino, vuelo.fecha_hora)
 
-    timestamp = System.system_time(:millisecond)
+    timestamp =
+      Map.get(vuelo, :cerrado_en) ||
+        Map.get(vuelo, "cerrado_en") ||
+        System.system_time(:millisecond)
 
     # El aviso de cierre se conserva un margen para quien se reconecta poco después
     expira_en = timestamp + Notificaciones.retencion_ms()
@@ -113,16 +121,25 @@ defmodule LevantarVuelo.Web.SseDispatcher do
         expira_en: expira_en
       }
 
-      Notificaciones.registrar_recibida(notif)
-      despachar_a_registry(usuario_id, notif)
+      case Notificaciones.registrar_recibida(notif) do
+        {:ok, :nueva} -> despachar_a_registry(usuario_id, notif)
+        _ -> :ok
+      end
     end
   end
 
-  defp despachar_a_registry(usuario_id, notificacion) do
-    Registry.dispatch(LevantarVuelo.SseRegistry, to_string(usuario_id), fn entries ->
-      for {pid, _val} <- entries do
-        send(pid, {:sse_event, notificacion})
-      end
-    end)
+  @doc """
+  Despacha un evento SSE al registro local SseRegistry si el usuario está conectado a este nodo.
+  """
+  def despachar_a_registry(usuario_id, notificacion) do
+    if GenServer.whereis(LevantarVuelo.SseRegistry) do
+      Registry.dispatch(LevantarVuelo.SseRegistry, to_string(usuario_id), fn entries ->
+        for {pid, _val} <- entries do
+          send(pid, {:sse_event, notificacion})
+        end
+      end)
+    end
+  rescue
+    ArgumentError -> :ok
   end
 end

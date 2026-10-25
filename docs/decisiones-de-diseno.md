@@ -18,10 +18,11 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 | 8 | Alertas guardadas, por ruta y rango de fechas | Implementada |
 | 9 | Notificaciones por Server-Sent Events con entrega diferida | Implementada |
 | 10 | Todo el estado en memoria | Implementada |
-| 11 | Consistencia fuerte para compras, eventual para alertas y notificaciones | Abierta |
+| 11 | Consistencia fuerte para compras, eventual para alertas y notificaciones | Parcial |
 | 12 | API REST como única interfaz | Implementada |
 | 13 | Localización de procesos con `:pg` y malla con `libcluster` | Parcial |
 | 14 | Respaldo del estado del vuelo para reinicios del proceso | Implementada |
+| 15 | Data Store AP Leaderless (CvRDTs + Anti-Entropy Gossip) | Implementada |
 
 ## 1. Un proceso por vuelo activo
 
@@ -125,22 +126,18 @@ Como la regla depende solo de un dato que viaja con la notificación, cada répl
 
 **Motivo.** Es un requerimiento explícito del enunciado, por desempeño y por privacidad de los datos.
 
-**Consecuencias.** La durabilidad depende exclusivamente de replicar el estado entre nodos. Mientras eso no esté hecho, reiniciar un nodo pierde todo (ver decisión 11).
+**Consecuencias.** La durabilidad depende exclusivamente de replicar el estado entre nodos (ver decisiones 11 y 15).
 
 ## 11. Consistencia por tipo de dato (CAP)
 
-**Decisión propuesta.** Tratar distinto a los datos según lo que toleran:
+**Decisión.** Tratar distinto a los datos según lo que toleran:
 
-- **Compras y cupo de un vuelo:** consistencia fuerte. Vender dos veces el mismo asiento no es aceptable, así que ante una partición se prefiere rechazar compras antes que arriesgar una sobreventa.
-- **Alertas, notificaciones e histórico:** consistencia eventual. Toleran estar desactualizados un instante, y conviene que sigan disponibles en cualquier nodo. Su forma actual (solo se agregan elementos, con identificadores deterministas) permite combinarlos entre nodos sin conflictos, como conjuntos replicados (CRDT).
+- **Compras y cupo de un vuelo:** consistencia fuerte (CP). Vender dos veces el mismo asiento no es aceptable, así que ante una partición se prefiere rechazar compras antes que arriesgar una sobreventa.
+- **Alertas, notificaciones, histórico y respaldo de vuelos:** consistencia eventual (AP). Toleran estar desactualizados un instante, y conviene que sigan disponibles en cualquier nodo con lectura y escritura local inmediata (R=1, W=1).
 
-**Estado.** Abierta. Hoy cada nodo tiene su propio estado y no hay replicación de ningún tipo: un vuelo vive en un solo nodo y las tablas ETS son locales.
-
-**A resolver.**
-
-- Cómo replicar los vuelos activos. La dependencia `:ra` (Raft) está incluida pero no se usa, y por defecto escribe su registro en disco, lo que choca con la decisión 10.
-- Cómo replicar alertas, notificaciones e histórico entre nodos.
-- Cómo se pone al día un nodo que se suma o que vuelve después de una caída.
+**Estado.** Parcial.
+- **Fase 2 (AP - Implementada):** Resuelta completamente en la **Decisión 15** mediante un almacén *leaderless* basado en semilattices CvRDT (G-Set, LWW por versión y 2P-Set con extensión de TTL), difusión rápida de deltas por `:pg` y reconciliación Anti-Entropy Gossip (periódica con jitter y reactiva vía `:pg.monitor`).
+- **Fase 3 (CP - Abierta):** Pendiente la replicación de compras y cupos de vuelos activos mediante consenso Raft 100% en memoria (sin persistencia en disco, cumpliendo la Decisión 10).
 
 ## 12. API REST como única interfaz
 
@@ -164,7 +161,22 @@ Como la regla depende solo de un dato que viaja con la notificación, cada répl
 
 **Motivo.** Sin esto, un reinicio volvía al estado de publicación: se recuperaba todo el cupo, se perdían las compras y la oferta empezaba de nuevo, lo que permitía vender dos veces el mismo asiento.
 
-**Consecuencias.** Cubre la falla de un proceso, no la caída del nodo: la tabla vive en la memoria del mismo nodo. La replicación entre nodos (decisión 11) es la que debe cubrir ese caso.
+**Consecuencias.** Cubre la falla de un proceso, no la caída del nodo: la tabla vive en la memoria del mismo nodo. La replicación entre nodos (decisión 11 y 15) es la que cubre la resiliencia en el clúster.
+
+## 15. Data Store AP Leaderless (CvRDTs + Anti-Entropy Gossip)
+
+**Decisión.** Se implementó un almacén de datos distribuido AP (Availability + Partition Tolerance) sin líder para las tablas de lectura y estado eventual:
+1. **W=1, R=1:** Todas las operaciones de lectura y escritura se atienden localmente contra las tablas ETS de cada nodo (`LocalStore`), sin bloqueos por quórum ni hashing consistente.
+2. **Difusión rápida de deltas:** Cada mutación local genera un mensaje fire-and-forget al grupo `:pg` (`:store_reconcilers`), con guardias anti-looping para que ningún nodo re-difunda deltas recibidos por replicación.
+3. **Reconciliación Anti-Entropy (Push-Pull):**
+   - **Handshake Reactivo:** Implementado con `:pg.monitor(:pg, :store_reconcilers)`. Cada vez que un nuevo nodo levanta o se cura una partición de red (*netsplit*), los nodos intercambian snapshots completos de inmediato con el nuevo par confirmado vivo.
+   - **Tick Periódico Gossip:** Cada 5 segundos con jitter aleatorio de ±20%, cada nodo selecciona un peer remoto al azar y realiza un intercambio push-pull de snapshots para sanar cualquier delta perdido.
+4. **Semilattices CvRDT convergentes y conmutativas:**
+   - `Suscripciones`: G-Set (Grow-only Set) con expiración basada en fecha_fin.
+   - `VuelosHistoricos`: LWW (Last-Write-Wins) gobernado estrictamente por `version` monótona del vuelo.
+   - `VuelosRespaldo`: LWW por versión; al consolidarse el histórico de un vuelo, su respaldo se elimina y se descartan respaldos de vuelos ya cerrados.
+   - `Notificaciones`: 2P-Set con extensión bidireccional de TTL entre notificaciones recibidas y marcas de leída (*tombstones*), garantizando que las marcas nunca venzan antes que las notificaciones aún ante llegadas desordenadas por la red.
+5. **Cero Disco:** La dependencia externa `:ra` fue removida, manteniendo el 100% del estado en RAM con arranque instantáneo y aislamiento total del blast radius.
 
 ## Problemas corregidos
 

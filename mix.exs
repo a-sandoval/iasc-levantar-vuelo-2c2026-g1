@@ -28,9 +28,6 @@ defmodule LevantarVuelo.MixProject do
       # Red y Clustering
       {:libcluster, "~> 3.5"},
 
-      # Consenso Raft para Hot Path (Vuelos)
-      {:ra, "~> 2.15"},
-
       # Serialización JSON
       {:jason, "~> 1.4"},
 

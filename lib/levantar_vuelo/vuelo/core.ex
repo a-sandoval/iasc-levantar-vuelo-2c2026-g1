@@ -2,7 +2,7 @@ defmodule LevantarVuelo.Vuelo.Core do
   @moduledoc """
   Functional Core para la gestión del inventario y estado de un vuelo.
 
-  Diseño estricto para Consenso Raft (:ra en Fase 3):
+  Diseño estricto para Consenso Raft en memoria (Fase 3):
   - Determinismo matemático absoluto: sin efectos colaterales, sin llamadas a reloj del sistema
     ni generadores de números pseudoaleatorios.
   - Toda la metadata no determinista (id de vuelo, timestamp, compra_id) es provista desde la frontera.
@@ -26,6 +26,7 @@ defmodule LevantarVuelo.Vuelo.Core do
     :tiempo_oferta_ms,
     disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0},
     estado: :activo,
+    version: 0,
     compras: %{},
     idempotencias: %{}
   ]
@@ -75,6 +76,7 @@ defmodule LevantarVuelo.Vuelo.Core do
       tiempo_oferta_ms: tiempo_oferta_ms,
       disponibles: disponibles,
       estado: estado,
+      version: 0,
       compras: %{},
       idempotencias: %{}
     }
@@ -198,7 +200,7 @@ defmodule LevantarVuelo.Vuelo.Core do
   def expirar(%__MODULE__{estado: :agotado} = core), do: {:ok, core}
 
   def expirar(%__MODULE__{} = core) do
-    {:ok, %__MODULE__{core | estado: :expirado}}
+    {:ok, %__MODULE__{core | estado: :expirado, version: core.version + 1}}
   end
 
   @doc """
@@ -328,6 +330,7 @@ defmodule LevantarVuelo.Vuelo.Core do
         core
         | disponibles: nuevos_disponibles,
           estado: nuevo_estado,
+          version: core.version + 1,
           compras: Map.put(core.compras, compra_id, compra),
           idempotencias: nuevas_idempotencias
       }
