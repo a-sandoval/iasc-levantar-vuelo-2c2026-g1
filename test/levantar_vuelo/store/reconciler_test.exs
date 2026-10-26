@@ -192,4 +192,81 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       refute_received {:replicar_delta, _}
     end
   end
+
+  describe "Interacción Replicación + Garbage Collection (Anti-Resurrección)" do
+    test "exportar_snapshot_local ignora registros vencidos evitando propagar basura por gossip" do
+      usuario = "user_gc_snap_#{System.unique_integer([:positive])}"
+      ahora = System.system_time(:millisecond)
+
+      # 1. Notificación vencida insertada directamente en ETS
+      notif_vencida = %{
+        id: "notif_venc_#{usuario}",
+        usuario_id: usuario,
+        expira_en: ahora - 10_000
+      }
+      :ets.insert(:notificaciones_recibidas, {notif_vencida.id, usuario, notif_vencida, ahora - 20_000, 1, ahora - 10_000})
+
+      # 2. Notificación vigente
+      notif_vigente = %{
+        id: "notif_vig_#{usuario}",
+        usuario_id: usuario,
+        expira_en: ahora + 60_000
+      }
+      :ets.insert(:notificaciones_recibidas, {notif_vigente.id, usuario, notif_vigente, ahora, 1, ahora + 60_000})
+
+      # 3. Alerta con fecha_fin en el pasado
+      alerta_vencida = {{"EZE", "MIA"}, usuario, "2020-01-01", "2020-01-10"}
+      :ets.insert(:suscripciones_alertas, alerta_vencida)
+
+      # 4. Alerta vigente
+      alerta_vigente = {{"EZE", "MIA"}, usuario, "2030-01-01", "2030-01-10"}
+      :ets.insert(:suscripciones_alertas, alerta_vigente)
+
+      snapshot = Reconciler.exportar_snapshot_local()
+
+      # Solo viajan las vigentes
+      ids_recibidas = Enum.map(snapshot.notificaciones.recibidas, fn {id, _, _, _, _, _} -> id end)
+      assert notif_vigente.id in ids_recibidas
+      refute notif_vencida.id in ids_recibidas
+
+      alertas_exp = snapshot.alertas
+      assert alerta_vigente in alertas_exp
+      refute alerta_vencida in alertas_exp
+    end
+
+    test "merge_recibidas y merge_leidas descartan registros vencidos evitando revivir tras GC" do
+      usuario = "user_no_resurrect_#{System.unique_integer([:positive])}"
+      ahora = System.system_time(:millisecond)
+
+      id_notif = "notif_muerta_#{usuario}"
+      notif_muerta = %{
+        id: id_notif,
+        usuario_id: usuario,
+        expira_en: ahora - 5_000
+      }
+
+      # Simular que el GarbageCollector ya limpió las tablas locales
+      # Llega un delta o gossip rezagado con el registro viejo
+      tupla_recibida = {id_notif, usuario, notif_muerta, ahora - 10_000, 1, ahora - 5_000}
+      tupla_leida = {id_notif, usuario, ahora - 8_000, ahora - 5_000}
+
+      Notificaciones.merge_recibidas([tupla_recibida])
+      Notificaciones.merge_leidas([tupla_leida])
+
+      # Verificamos que ninguna tabla ETS aceptó los registros vencidos
+      assert :ets.lookup(:notificaciones_recibidas, id_notif) == []
+      assert :ets.lookup(:notificaciones_leidas, id_notif) == []
+      assert Notificaciones.obtener_pendientes(usuario) == []
+    end
+
+    test "merge_registros descarta alertas con fecha_fin caducada" do
+      usuario = "user_alerta_caducada_#{System.unique_integer([:positive])}"
+      alerta_caducada = {{"AEP", "COR"}, usuario, "2021-05-01", "2021-05-15"}
+
+      Suscripciones.merge_registros([alerta_caducada])
+
+      # La alerta no debe ingresar a la tabla de suscripciones
+      assert Suscripciones.listar_por_usuario(usuario) == []
+    end
+  end
 end
