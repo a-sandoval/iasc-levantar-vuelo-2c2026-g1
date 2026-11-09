@@ -12,9 +12,10 @@ Sistema concurrente y distribuido de reserva y compra de pasajes en ofertas de a
 
 * **Hot Path Transaccional (CP):**
   * **Inventario estrictamente decreciente y atómico:** Las compras descuentan cupos en firme (`:ventana`, `:pasillo`, `:entre_asientos`). No existen reservas pendientes ni sobreventas (*zero overbooking*).
-  * **Functional Core determinista (`LevantarVuelo.Vuelo.Core`):** Máquina de estados pura sin efectos colaterales (timestamps e IDs inyectados desde la frontera), lista para replicación por log de consenso (Raft / `:ra` en Fase 3).
+  * **Functional Core determinista (`LevantarVuelo.Vuelo.Core`):** Máquina de estados pura sin efectos colaterales (timestamps e IDs inyectados desde la frontera), replicada por el log de consenso Raft.
+  * **Consenso Raft propio y 100% en memoria (`LevantarVuelo.Raft`):** Cada vuelo activo tiene N réplicas (`RAFT_CLUSTER_SIZE`, 3 por defecto) en nodos distintos. Una compra se confirma recién cuando la tiene la mayoría; si cae la líder, otra réplica asume y el vuelo sigue vendiendo. Detalle en la decisión 16 de [`docs/decisiones-de-diseno.md`](docs/decisiones-de-diseno.md).
   * **Idempotencia transaccional:** Tolera reintentos de red sin cobros duplicados mediante `idempotency_key`.
-  * **Imperative Shell (`LevantarVuelo.Vuelo`):** Actor GenServer que serializa compras en su mailbox, programa temporizadores monotónicos de expiración (`Process.send_after/3`) y publica su ubicación transparente en el grupo `:pg` (`:vuelos_activos` y `{:vuelo, id}`).
+  * **Imperative Shell (`LevantarVuelo.Vuelo`):** Cada réplica es un GenServer que ejecuta los efectos de Raft (timers, mensajes a las otras réplicas con `GenServer.cast/2`), aplica las entradas confirmadas sobre su `Core` y publica su ubicación en `:pg` (`:vuelos_activos`, `{:vuelo, id}` y `{:vuelo, id, réplica}`). Solo la líder tiene el temporizador de vencimiento de la oferta.
 * **Cold Path de Catálogo e Históricos (AP):**
   * **Almacén en RAM (`LocalStore`):** Tablas `:ets` con concurrencia habilitada (`read_concurrency: true`, `write_concurrency: true`).
   * **Repositorios de Dominio:** Encapsulan el acceso a datos (`VuelosHistoricos`, `Suscripciones` y `Notificaciones`).

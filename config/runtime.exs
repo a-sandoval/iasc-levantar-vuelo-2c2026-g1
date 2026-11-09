@@ -46,7 +46,11 @@ if config_env() != :test do
     end
   end
 
+  # RAFT_MISMO_NODO=true crea las N réplicas de cada vuelo en este nodo. Sirve para probar
+  # caídas de réplicas con un solo nodo (scripts/caida.sh); en producción, cada réplica
+  # va a un nodo distinto.
   config :levantar_vuelo, :raft,
+    mismo_nodo: System.get_env("RAFT_MISMO_NODO") in ["true", "1"],
     cluster_size: entero_env.("RAFT_CLUSTER_SIZE", 3),
     heartbeat_ms: entero_env.("RAFT_HEARTBEAT_MS", 50),
     election_min_ms: entero_env.("RAFT_ELECTION_MIN_MS", 150),

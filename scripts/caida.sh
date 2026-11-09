@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
-# Prueba de caída de un vuelo: mata el proceso (actor) de un vuelo en un servidor en
-# ejecución y verifica que el supervisor lo reinicia sin perder ventas ni vender de más.
+# Prueba de caída de un vuelo: mata una réplica de un vuelo en un servidor en ejecución y
+# verifica que el vuelo sigue atendiendo sin perder ventas ni vender de más. Si la réplica
+# era la líder, las otras eligen una nueva; la réplica muerta la reinicia el supervisor y se
+# pone al día con la líder.
 #
 # Uso: ./scripts/caida.sh [NODO] [HOST]
 #
 #   NODO: nombre del nodo del servidor (por defecto levantar_vuelo).
 #   HOST: URL del servidor (por defecto http://localhost:4000).
 #
-# El proceso se mata conectándose al nodo del servidor, así que hay que levantarlo con nombre:
+# La réplica se mata conectándose al nodo del servidor, así que hay que levantarlo con nombre.
+# Con un solo nodo, RAFT_MISMO_NODO=true crea las 3 réplicas de cada vuelo en ese nodo; sin
+# eso, el vuelo tiene una sola réplica y, si se la mata, no queda líder que la ponga al día:
 #
-#   elixir --sname levantar_vuelo -S mix run --no-halt
+#   RAFT_MISMO_NODO=true elixir --sname levantar_vuelo -S mix run --no-halt
+#
+# Contra el clúster Docker (3 nodos) no hace falta: ./scripts/caida.sh nodo1 http://localhost:4001
 #
 # En Windows, si no hay ningún servidor en el puerto 4000, el script lo levanta así en otra
-# ventana. Prueba la caída de un proceso; la caída del nodo entero no se puede probar con
-# un solo nodo.
+# ventana. Prueba la caída de una réplica; la caída de un nodo entero la prueba
+# scripts/cluster_resiliencia.sh.
 #
 # Qué recorre:
 #   A. Sin carga: compra, mata el vuelo y verifica que vuelve con el mismo cupo y las mismas
@@ -108,7 +114,7 @@ if ! servidor_responde; then
         TMP_SERVIDOR="$(mktemp -d)"
         {
           echo "cd '$RAIZ'"
-          echo "elixir --sname '$NODO' -S mix run --no-halt"
+          echo "RAFT_MISMO_NODO=true elixir --sname '$NODO' -S mix run --no-halt"
         } > "$TMP_SERVIDOR/servidor.sh"
         cmd.exe //c start "Servidor Levantar Vuelo ($NODO)" "$(cygpath -w "$BASH")" "$(cygpath -w "$TMP_SERVIDOR/servidor.sh")"
 
@@ -121,7 +127,7 @@ if ! servidor_responde; then
   esac
 
   if ! servidor_responde; then
-    echo "El servidor no responde en $HOST. Levantarlo con: elixir --sname $NODO -S mix run --no-halt"
+    echo "El servidor no responde en $HOST. Levantarlo con: RAFT_MISMO_NODO=true elixir --sname $NODO -S mix run --no-halt"
     exit 1
   fi
 fi
@@ -149,7 +155,7 @@ resultado="$(matar_vuelo)"
 if ! echo "$resultado" | grep -q "MATADO"; then
   echo "  FALLA  no se pudo matar el proceso del vuelo: $resultado"
   echo
-  echo "El servidor tiene que estar levantado con nombre: elixir --sname $NODO -S mix run --no-halt"
+  echo "El servidor tiene que estar levantado con nombre: RAFT_MISMO_NODO=true elixir --sname $NODO -S mix run --no-halt"
   exit 1
 fi
 verificar "se mata el proceso del vuelo" "MATADO" "$(echo "$resultado" | grep -o "MATADO" | head -1)"
