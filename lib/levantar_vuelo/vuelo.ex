@@ -685,11 +685,12 @@ defmodule LevantarVuelo.Vuelo do
             Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Compra rechazada [log_idx=#{entrada.index}]: #{inspect(motivo)} para #{usuario_id}")
         end
 
-        state = responder(%{state | core: core}, entrada.index, resultado)
+        state =
+          if core.estado == :agotado and not state.cerrado?,
+            do: cerrar(%{state | core: core}, :vuelo_agotado, metadata.timestamp),
+            else: %{state | core: core}
 
-        if core.estado == :agotado and not state.cerrado?,
-          do: cerrar(state, :vuelo_agotado, metadata.timestamp),
-          else: state
+        responder(state, entrada.index, resultado)
 
       {:expirar, cerrado_en} ->
         if state.cerrado? or state.core.estado != :activo do
