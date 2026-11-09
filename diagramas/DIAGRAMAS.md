@@ -4,10 +4,10 @@ Este documento contiene la especificación formal en formato **Mermaid** de los 
 
 ---
 
-## 1. Árbol de Supervisión OTP (Fase 2: Data Store AP en Clúster)
+## 1. Árbol de Supervisión OTP (Fase 3: réplicas Raft + Data Store AP)
 
 Muestra la contención de fallas (*Blast Radius*) separando el dominio de negocio (`CoreSupervisor`), la capa perimetral web (`WebSupervisor`) y la malla de interconexión (`Cluster.Supervisor`).
-Incluye el orden estricto de arranque (Web antes de Cluster) para evitar condiciones de carrera durante el descubrimiento, el `Reconciler` de Anti-Entropy y el aislamiento total en memoria RAM (ETS).
+Incluye el orden estricto de arranque (Web antes de Cluster) para evitar condiciones de carrera durante el descubrimiento, el `Reconciler` de Anti-Entropy y el aislamiento total en memoria RAM (ETS). Cada nodo supervisa las réplicas de los vuelos que le tocaron; cada réplica guarda el protocolo (`%Raft{}`) y el vuelo (`%Core{}`) en su propio estado.
 
 ```mermaid
 graph TD
@@ -22,10 +22,10 @@ graph TD
     App --> ClusterSup
     
     %% Core Children
-    LocalStore["LevantarVuelo.Store.LocalStore<br><i>(GenServer Owner 5 tablas ETS)</i>"]
+    LocalStore["LevantarVuelo.Store.LocalStore<br><i>(GenServer Owner 4 tablas ETS)</i>"]
     Reconciler["LevantarVuelo.Store.Reconciler<br><i>(GenServer Anti-Entropy y Deltas)</i>"]
     GC["LevantarVuelo.Store.GarbageCollector<br><i>(Worker periódico TTL - 60s)</i>"]
-    VuelosReg["LevantarVuelo.VuelosRegistry<br><i>(Registry :unique - 1 actor por vuelo)</i>"]
+    VuelosReg["LevantarVuelo.VuelosRegistry<br><i>(Registry :unique - clave {id, réplica})</i>"]
     VuelosSup["LevantarVuelo.VuelosSupervisor<br><i>(DynamicSupervisor - max_restarts: 100)</i>"]
     
     CoreSup --> LocalStore
@@ -34,8 +34,9 @@ graph TD
     CoreSup --> VuelosReg
     CoreSup --> VuelosSup
     
-    VueloActor["LevantarVuelo.Vuelo<br><i>(GenServer Actor: restart: :transient)</i>"]
+    VueloActor["LevantarVuelo.Vuelo<br><i>(Réplica Raft: restart: :transient)<br>estado = %Raft{} + %Core{}</i>"]
     VuelosSup -.->|Supervisa dinámicamente| VueloActor
+    VueloActor -.->|GenServer.cast RPC Raft| PG_Vuelo[":pg ({:vuelo, id, réplica})"]
     
     %% Tablas ETS custodiadas
     subgraph ETS_Tables ["Memoria RAM (Tablas :ets públicas)"]
@@ -43,13 +44,11 @@ graph TD
         TabAlert[":suscripciones_alertas<br><i>(bag - G-Set)</i>"]
         TabRecib[":notificaciones_recibidas<br><i>(set - 2P-Set Add)</i>"]
         TabLeid[":notificaciones_leidas<br><i>(set - 2P-Set Tombstones)</i>"]
-        TabResp[":vuelos_respaldo<br><i>(set - LWW Respaldo)</i>"]
     end
     LocalStore --- TabHist
     LocalStore --- TabAlert
     LocalStore --- TabRecib
     LocalStore --- TabLeid
-    LocalStore --- TabResp
     
     %% Web Children
     SseReg["LevantarVuelo.SseRegistry<br><i>(Registry :duplicate - PIDs SSE)</i>"]
@@ -62,6 +61,8 @@ graph TD
     
     Reconciler -.->|difundir delta / join| PG_Rec[":pg (:store_reconcilers)"]
 ```
+
+Imagen exportada: [`supervision.png`](supervision.png)
 
 ---
 
@@ -108,29 +109,47 @@ graph LR
     Rec1 -.->|"Canal 2: Anti-Entropy Push-Pull Gossip (Gossip Tick ±20% Jitter + :pg.monitor Handshake)"| Rec3
 ```
 
+Imagen exportada: [`data-store-ap.png`](data-store-ap.png)
+
 ---
 
 ## 3. Diagrama de Secuencia: Publicación de Oferta y Fan-Out SSE Inter-Nodo
 
-Muestra el flujo cuando una aerolínea publica un vuelo en el `Nodo 1`, cómo se genera el actor, se notifica al bus `:pg`, se replica el delta de notificación al `Nodo 2` y se despacha en vivo al cliente SSE conectado al `Nodo 2`.
+Muestra el flujo cuando una aerolínea publica un vuelo en el `Nodo 1`: se crean las 3 réplicas (todas en `recovering`), se les manda `:arranque_inicial`, la réplica local gana la primera elección y `publicar` responde recién cuando la mayoría confirmó el `:no_op`. Después se notifica al bus `:pg` y se despacha en vivo al cliente SSE conectado al `Nodo 2`.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Aerolinea as Aerolínea / Cliente
     participant Router1 as Nodo 1: Web.Router
-    participant VueloMod as Nodo 1: Vuelo (Módulo)
-    participant VueloActor as Nodo 1: Vuelo (Actor GenServer)
+    participant VueloMod as Nodo 1: Vuelo.publicar/1
+    participant R1 as Nodo 1: Réplica 1
+    participant R2 as Nodo 2: Réplica 2
+    participant R3 as Nodo 3: Réplica 3
     participant PG_Events as :pg (:cluster_eventos)
     participant Disp2 as Nodo 2: Web.SseDispatcher
     participant Notif2 as Nodo 2: Store.Notificaciones
     participant SseReg2 as Nodo 2: SseRegistry
     actor ClienteSSE as Usuario en Nodo 2 (SSE)
 
-    Aerolinea->>Router1: POST /vuelos (id, ruta, fechas, cupos, tiempo_oferta)
+    Aerolinea->>Router1: POST /vuelos (aerolínea, número, ruta, fecha, cupos, tiempo_oferta)
     Router1->>VueloMod: publicar(params)
-    VueloMod->>VueloActor: start_link() e init()
-    VueloActor->>VueloActor: Process.send_after(:timeout_expiracion)
+    VueloMod->>VueloMod: publicado_en y vence_en (una sola vez)
+    VueloMod->>R1: VuelosSupervisor: iniciar réplica local (recovering)
+    VueloMod->>R2: :erpc iniciar réplica (recovering)
+    VueloMod->>R3: :erpc iniciar réplica (recovering)
+    VueloMod->>R2: cast :arranque_inicial
+    VueloMod->>R3: cast :arranque_inicial
+    VueloMod->>R1: cast {:arranque_inicial, postularse: true}
+    Note over R1, R3: Las 3 son nuevas: salen de recovering y pueden votar
+    R1->>R2: RequestVote (término 1)
+    R1->>R3: RequestVote (término 1)
+    R2-->>R1: voto otorgado
+    Note over R1: Mayoría (2/3): líder, anota :no_op
+    R1->>R2: AppendEntries [:no_op]
+    R1->>R3: AppendEntries [:no_op]
+    R2-->>R1: ok (match 1)
+    R1-->>VueloMod: {:vuelo_listo, id} (:no_op confirmado)
     VueloMod->>PG_Events: send({:evento_cluster, {:vuelo_publicado, core_con_timestamp}})
     Router1-->>Aerolinea: 201 Created
 
@@ -143,60 +162,65 @@ sequenceDiagram
     SseReg2->>ClienteSSE: chunk HTTP (data: notif_vuelo_publicado)
 ```
 
+Imagen exportada: [`secuencia-publicacion.png`](secuencia-publicacion.png)
+
 ---
 
-## 4. Diagrama de Secuencia: Compra Atómica y Two-Step Fallback (Hot Path)
+## 4. Diagrama de Secuencia: Compra con Raft y Two-Step Fallback (Hot Path)
 
-Ilustra la serialización de compras en el mailbox del actor (incluso desde nodos remotos vía `:pg`), el descuento atómico de stock, el guardado en ETS y el cierre ordenado (*Graceful Exit*) con fallback hacia históricos.
+Ilustra una compra que llega a una seguidora: la fachada sigue la redirección hasta la líder, que valida la forma del pedido, lo anota en el log, lo replica y responde recién cuando la mayoría lo tiene. Todas las réplicas aplican la entrada sobre su `Core`. Si el vuelo ya cerró, la compra se resuelve contra el histórico.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Cliente as Comprador en Nodo 3
     participant Router3 as Nodo 3: Web.Router
-    participant VueloMod3 as Nodo 3: Vuelo (Módulo)
+    participant VueloMod3 as Nodo 3: Vuelo.comprar/4
     participant PG as :pg ({:vuelo, id})
-    participant Actor1 as Nodo 1: Vuelo (Actor GenServer)
-    participant Core as Vuelo.Core (Puro)
-    participant Hist1 as Nodo 1: VuelosHistoricos
-    participant PG_Rec as :pg (:store_reconcilers)
+    participant R3 as Nodo 3: Réplica (seguidora)
+    participant R1 as Nodo 1: Réplica (líder)
+    participant R2 as Nodo 2: Réplica (seguidora)
     participant Hist3 as Nodo 3: VuelosHistoricos
 
     Cliente->>Router3: POST /reservas (vuelo_id, asientos)
-    Router3->>VueloMod3: comprar(vuelo_id, asientos)
+    Router3->>VueloMod3: comprar(vuelo_id, asientos, key)
+    VueloMod3->>VueloMod3: metadata (compra_id, timestamp) y clave = key || compra_id
     VueloMod3->>PG: get_members({:vuelo, vuelo_id})
 
-    alt Hot Path: Actor vivo en Nodo 1
-        PG-->>VueloMod3: [pid_nodo1]
-        VueloMod3->>Actor1: GenServer.call(pid_nodo1, {:reservar, asientos})
-        Actor1->>Core: comprar_asientos(core, asientos)
-
-        alt Hay cupo disponible
-            Core-->>Actor1: {:ok, compra, nuevo_core (version++)}
-            opt Último asiento vendido (Agotado)
-                Actor1->>Hist1: guardar(nuevo_core)
-                Hist1->>PG_Rec: difundir({:historico, {id, nuevo_core}})
-                Actor1->>Actor1: {:stop, :normal} (Graceful Exit)
-            end
-            Actor1-->>VueloMod3: {:ok, compra}
-            VueloMod3-->>Router3: {:ok, compra}
-            Router3-->>Cliente: 200 OK (Confirmada)
-            PG_Rec->>Hist3: {:replicar_delta, {:historico, {id, nuevo_core}}}
-            Hist3->>Hist3: merge_registros() (LWW por versión)
-        else Sin cupo del tipo
-            Core-->>Actor1: {:error, :sin_cupo_del_tipo}
-            Actor1-->>VueloMod3: {:error, :sin_cupo_del_tipo}
-            VueloMod3-->>Router3: 409 Conflict
+    alt Hot Path: el vuelo tiene réplicas vivas
+        PG-->>VueloMod3: [pid_r3, ...]
+        VueloMod3->>R3: GenServer.call({:reservar, ...})
+        R3-->>VueloMod3: {:redirect, id, réplica_1}
+        VueloMod3->>R1: GenServer.call({:reservar, ...})
+        R1->>R1: valida la forma (Core.normalizar_seleccion)
+        R1->>R1: Raft.propose: anota la entrada N y guarda el from
+        R1->>R2: cast AppendEntries [N]
+        R1->>R3: cast AppendEntries [N]
+        R2-->>R1: ok (match N)
+        Note over R1: Mayoría (2/3): entrada N confirmada
+        R1->>R1: aplica en Core (cupo, idempotencia, vence_en)
+        R1-->>VueloMod3: GenServer.reply {:ok, compra}
+        VueloMod3-->>Router3: {:ok, compra}
+        Router3-->>Cliente: 200 OK (Confirmada)
+        R1->>R2: próximo heartbeat (leader_commit = N)
+        R1->>R3: próximo heartbeat (leader_commit = N)
+        Note over R2, R3: Las seguidoras aplican la entrada N en su Core
+        opt Último asiento vendido (Agotado)
+            Note over R1, R3: Cada réplica guarda el histórico, emite el evento y termina (:normal)
         end
 
-    else Two-Step Fallback: Vuelo ya finalizado en históricos
-        PG-->>VueloMod3: [] (Proceso ya no existe)
+    else Two-Step Fallback: vuelo ya finalizado en históricos
+        PG-->>VueloMod3: [] (no quedan réplicas)
         VueloMod3->>Hist3: obtener(vuelo_id)
         Hist3-->>VueloMod3: {:ok, historico}
         VueloMod3-->>Router3: {:error, :vuelo_finalizado}
         Router3-->>Cliente: 410 Gone (Agotado o Expirado)
     end
 ```
+
+Imagen exportada: [`secuencia-compra-raft.png`](secuencia-compra-raft.png)
+
+Si mientras tanto hay una elección en curso (la seguidora no conoce líder, o la líder cae y responde `:no_disponible`), la fachada reintenta con espera creciente (20, 40, 80, 160 y 320 ms) y siempre con la misma clave, así que el reintento nunca compra dos veces. Si no aparece una líder, responde 503.
 
 ---
 
@@ -234,6 +258,8 @@ sequenceDiagram
     Nodo3-->>Nodo2: {:anti_entropy_response, snapshot_nodo3}
     Nodo2->>Nodo2: aplicar_snapshot(snapshot3)
 ```
+
+Imagen exportada: [`secuencia-anti-entropy.png`](secuencia-anti-entropy.png)
 
 ---
 
@@ -278,32 +304,111 @@ sequenceDiagram
     Note over Nodo2_Router, Pedro: No se reenvía la notificación ya leída
 ```
 
+Imagen exportada: [`secuencia-migracion-sse.png`](secuencia-migracion-sse.png)
+
 ---
 
-## 7. Diagrama de Evolución Arquitectónica hacia Fase 3 (Raft en Memoria / Consenso CP)
+## 7. Arquitectura de la Fase 3 (Raft en Memoria / Consenso CP + Data Store AP)
 
-Diagrama de proyección conceptual para mostrar en la defensa cómo la arquitectura actual desacopla el núcleo puro (`Core`), manteniendo el almacenamiento AP en ETS y sumando consenso Raft 100% en memoria RAM (Zero Disk) para la serialización de compras en vuelos activos.
+Vista de conjunto para la defensa: el hot path (compras de vuelos activos) usa consenso Raft propio y 100% en memoria RAM (Zero Disk), y el cold path (alertas, notificaciones e históricos) sigue en el almacén AP de la Fase 2. El núcleo puro (`Core`) es la máquina de estados que replican las réplicas.
 
 ```mermaid
 graph TD
     Client["Cliente HTTP"] --> Router["Web.Router"]
     Router --> Service["LevantarVuelo.Vuelo (Fachada)"]
     
-    subgraph HotPath_Raft ["Hot Path Transaccional (Consenso CP: Raft en Memoria RAM)"]
-        Service -->|Comando de Reserva| RaftLeader["Raft Leader<br>(Quórum N/2 + 1)"]
-        RaftLeader <-->|Log Replicado en RAM| RaftFollowers["Raft Followers<br>(Nodos pares)"]
-        RaftLeader --> RSM["Vuelo.Core<br><i>(Replicated State Machine Pura)</i>"]
+    subgraph HotPath_Raft ["Hot Path (CP): Raft en RAM"]
+        RaftLeader["Réplica líder<br>(Quórum N/2 + 1)"]
+        RaftFollowers["Réplicas seguidoras<br>(un nodo distinto cada una)"]
+        RSM["Vuelo.Core<br><i>(Replicated State Machine Pura)</i>"]
+        RSM2["Vuelo.Core<br><i>(misma secuencia de entradas)</i>"]
+        RaftLeader <-->|"Log replicado en RAM<br>(GenServer.cast)"| RaftFollowers
+        RaftLeader --> RSM
+        RaftFollowers --> RSM2
     end
+
+    Service -->|"Compra (redirección a la líder)"| RaftLeader
     
-    subgraph ColdPath_CvRDT ["Cold Path Catálogo e Históricos (Consistencia Eventual AP - Fase 2)"]
-        Service -.-> Store["LocalStore (ETS en RAM)"]
-        Store --- CvRDT["Suscripciones (G-Set)<br>Notificaciones (2P-Set con TTL)<br>VuelosHistoricos (LWW)"]
-        CvRDT ---|Anti-Entropy Reconciler| RemoteNodes["Otros Nodos del Clúster<br>(Docker / K8s)"]
+    subgraph ColdPath_CvRDT ["Cold Path (AP): catálogo e históricos"]
+        Store["LocalStore (ETS en RAM)"]
+        CvRDT["Suscripciones (G-Set)<br>Notificaciones (2P-Set con TTL)<br>VuelosHistoricos (LWW)"]
+        RemoteNodes["Otros Nodos del Clúster<br>(Docker / K8s)"]
+        Store --- CvRDT
+        CvRDT ---|Anti-Entropy Reconciler| RemoteNodes
     end
+
+    Service -.-> Store
     
-    subgraph Reactive_Bus ["Bus de Streaming y Eventos"]
-        RSM -.->|Broadcast| PG[":pg (:cluster_eventos)"]
-        PG --> SseDisp["SseDispatcher"]
-        SseDisp --> SSE["SseController (HTTP Chunked)"]
+    subgraph Reactive_Bus ["Bus de eventos y SSE"]
+        PG[":pg (:cluster_eventos)"]
+        SseDisp["SseDispatcher"]
+        SSE["SseController (HTTP Chunked)"]
+        PG --> SseDisp
+        SseDisp --> SSE
     end
+
+    RSM -.->|Broadcast| PG
+
+    RSM -.->|"Al cerrar: VuelosHistoricos.guardar"| Store
 ```
+
+Imagen exportada: [`arquitectura-fase3.png`](arquitectura-fase3.png)
+
+---
+
+## 8. Diagrama de Estados: Ciclo de Vida de una Réplica
+
+Roles de Raft y el estado `recovering`. Solo las réplicas creadas al publicar reciben `:arranque_inicial`; una réplica reiniciada por el supervisor (o recreada por la líder cuando su nodo vuelve) nace en `recovering` y no vota ni se postula hasta que una líder la pone al día.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Recovering: init (siempre)
+    Recovering --> Seguidora: arranque_inicial (solo al publicar)
+    Recovering --> Seguidora: AppendEntries de una líder que la deja al día
+
+    Seguidora --> Candidata: vence el timer de elección (150 a 300 ms)
+    Candidata --> Candidata: elección sin mayoría (split vote), término + 1
+    Candidata --> Lider: mayoría de votos, anota no_op
+    Candidata --> Seguidora: AppendEntries o término mayor
+    Lider --> Seguidora: término mayor o sin respuesta de la mayoría (check quorum)
+
+    Seguidora --> [*]: aplica el cierre o encuentra el vuelo en el histórico
+    Lider --> [*]: aplica el cierre (último heartbeat y termina)
+```
+
+Imagen exportada: [`estados-replica.png`](estados-replica.png)
+
+---
+
+## 9. Diagrama de Secuencia: Caída del Nodo Líder y Vuelta del Nodo
+
+El escenario central de la Fase 3, probado en Docker con `docker stop nodo1` y `docker start nodo1`: el vuelo sigue vendiendo con 2 de 3 réplicas y, cuando el nodo vuelve vacío, la líder recrea su réplica, que se pone al día.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R1 as Nodo 1: Réplica (líder)
+    participant R2 as Nodo 2: Réplica
+    participant R3 as Nodo 3: Réplica
+    actor Cliente as Comprador
+
+    Note over R1: docker stop nodo1
+    Note over R2, R3: Sin heartbeats: vence el timer de elección
+    R2->>R3: RequestVote (término 2)
+    R3-->>R2: voto otorgado
+    Note over R2: Líder del término 2: anota :no_op y reprograma el vencimiento
+    Cliente->>R2: compra (por redirección)
+    R2->>R3: AppendEntries
+    R3-->>R2: ok
+    R2-->>Cliente: 200 OK (2 de 3 alcanzan)
+
+    Note over R1: docker start nodo1 (vuelve sin réplicas)
+    R2->>R2: la réplica de nodo1 falta hace más de 1 s
+    R2->>R1: :erpc.cast iniciar_replica (sin :arranque_inicial)
+    Note over R1: Nueva réplica en recovering: no vota
+    R1->>R2: startup_handshake
+    R2->>R1: AppendEntries con todo el log
+    Note over R1: Aplica el log sobre un Core nuevo y sale de recovering
+```
+
+Imagen exportada: [`secuencia-caida-lider.png`](secuencia-caida-lider.png)

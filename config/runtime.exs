@@ -37,4 +37,28 @@ if config_env() != :test do
     end
 
   config :libcluster, topologies: topologies
+
+  # Consenso Raft de los vuelos activos (valores por defecto en LevantarVuelo.Vuelo)
+  entero_env = fn nombre, defecto ->
+    case System.get_env(nombre) do
+      nil -> defecto
+      valor -> String.to_integer(valor)
+    end
+  end
+
+  # RAFT_MISMO_NODO=true crea las N réplicas de cada vuelo en este nodo. Sirve para probar
+  # caídas de réplicas con un solo nodo (scripts/caida.sh); en producción, cada réplica
+  # va a un nodo distinto.
+  #
+  # Publicar exige RAFT_CLUSTER_SIZE nodos conectados (regla 10 del plan). Sin distribución
+  # (`mix run` suelto) no puede haber otro nodo, así que el valor por defecto es 1: cada vuelo
+  # tiene una sola réplica y no tolera caídas.
+  replicas_por_defecto = if topologies == [], do: 1, else: 3
+
+  config :levantar_vuelo, :raft,
+    mismo_nodo: System.get_env("RAFT_MISMO_NODO") in ["true", "1"],
+    cluster_size: entero_env.("RAFT_CLUSTER_SIZE", replicas_por_defecto),
+    heartbeat_ms: entero_env.("RAFT_HEARTBEAT_MS", 50),
+    election_min_ms: entero_env.("RAFT_ELECTION_MIN_MS", 150),
+    election_max_ms: entero_env.("RAFT_ELECTION_MAX_MS", 300)
 end

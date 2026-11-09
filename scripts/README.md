@@ -7,8 +7,8 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 | [`smoke_test.sh`](./smoke_test.sh) | Recorre todos los casos de uso de la API, uno por uno | `curl`, `jq` |
 | [`integracion.sh`](./integracion.sh) | Recorre el flujo completo y verifica cada respuesta | `curl` |
 | [`cluster_test.sh`](./cluster_test.sh) | Verifica la replicación distribuida AP entre 3 nodos (Fase 2) | `curl`, `jq` |
-| [`cluster_resiliencia.sh`](./cluster_resiliencia.sh) | Concurrencia cruzada, caída real de Docker (`docker stop/start`) y migración SSE | `curl`, `docker`, `jq` |
-| [`caida.sh`](./caida.sh) | Mata el proceso de un vuelo y verifica que se recupera sin perder ventas | `curl`, `elixir` |
+| [`cluster_resiliencia.sh`](./cluster_resiliencia.sh) | Concurrencia cruzada, caída real de un nodo Docker (`docker stop/start`), migración SSE y caída del nodo líder de un vuelo (Raft, Fase 3) | `curl`, `docker`, `jq` |
+| [`caida.sh`](./caida.sh) | Mata una réplica de un vuelo y verifica que el vuelo sigue sin perder ventas | `curl`, `elixir` |
 | [`ver_notificaciones.sh`](./ver_notificaciones.sh) | Muestra en vivo las notificaciones de un usuario | `curl` |
 | [`carrera.sh`](./carrera.sh) | Lanza una prueba de concurrencia completa con un solo comando | `curl` |
 | [`carrera_publicar.sh`](./carrera_publicar.sh) | Publica el vuelo de la prueba de concurrencia y verifica el resultado | `curl` |
@@ -21,6 +21,8 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 ```bash
 mix run --no-halt
 ```
+
+Con un solo nodo, cada vuelo tiene una sola réplica Raft: sin distribución, `RAFT_CLUSTER_SIZE` vale 1 por defecto, porque publicar exige tantos nodos conectados como réplicas. Alcanza para todos los scripts salvo `caida.sh`, que necesita varias réplicas: ver [su sección](#caidash-una-réplica-que-se-cae). Los scripts de clúster usan los 3 nodos de Docker ([`cluster_test.sh` y `cluster_resiliencia.sh`](#clúster-docker-de-3-nodos)).
 
 **2. Ejecutar los scripts con bash**, desde la raíz del proyecto, en otra consola.
 
@@ -83,7 +85,7 @@ Abrir ventanas solo funciona en Windows (Git Bash); en Linux y macOS se usa siem
 | Etapa | Qué verifica |
 | :--- | :--- |
 | 1. Alertas | Cuatro usuarios crean alertas (dos coinciden con los vuelos y dos no); se rechazan fechas inexistentes o invertidas |
-| 2. Publicación | Publicar un vuelo; se rechazan el ID repetido, el vuelo sin asientos y la fecha mal formada |
+| 2. Publicación | Publicar un vuelo; el reintento devuelve el mismo vuelo; se rechazan el mismo vuelo con otros datos, el vuelo sin asientos y la fecha mal formada |
 | 3. Compras | Un asiento, reintento con la misma `idempotency_key`, key usada por otro usuario, tipo inexistente, pedido de varios asientos rechazado sin compra parcial, lista con tipos elegidos y sin preferencia, y compra del último asiento |
 | 4. Vuelo agotado | Consulta desde el histórico, compra rechazada, reintento que sigue devolviendo la compra original, vuelo inexistente |
 | 5. Vencimiento | Un vuelo con oferta de 3 segundos: se compra un asiento, vence, queda cupo sin vender y ya no se puede comprar |
@@ -98,7 +100,7 @@ Salida (resumida):
   OK     pedir 2 ventanas + 1 pasillo con una sola ventana se rechaza
   ...
 === Resultado ===
-OK: pasaron las 43 verificaciones
+OK: pasaron las 44 verificaciones
 ```
 
 Si algo no coincide, la línea dice qué se esperaba y qué se obtuvo, y el script termina con código de salida 1:
@@ -109,32 +111,40 @@ Si algo no coincide, la línea dice qué se esperaba y qué se obtuvo, y el scri
 
 Las fechas se calculan a partir del día en que se ejecuta, y los usuarios y vuelos llevan un sufijo distinto en cada corrida, así que se puede repetir sin reiniciar el servidor. Tarda unos 10 segundos.
 
-## `caida.sh`: un vuelo que se cae
+## `caida.sh`: una réplica que se cae
 
-Mata el proceso de un vuelo en el servidor y verifica que el supervisor lo reinicia sin perder ventas ni vender de más.
+Mata una réplica de un vuelo y verifica que el vuelo sigue atendiendo sin perder ventas ni vender de más. Si la réplica era la líder, las otras eligen una nueva; la réplica muerta la reinicia el supervisor, vuelve vacía y se pone al día con la líder.
 
 ```bash
 ./scripts/caida.sh [NODO] [HOST]
 ```
 
-El proceso se mata conectándose al nodo del servidor, así que **el servidor tiene que estar levantado con nombre**:
+La réplica se mata conectándose al nodo del servidor, así que **el servidor tiene que estar levantado con nombre**. Además, con un solo nodo hay que pedir que las 3 réplicas de cada vuelo se creen en ese nodo con `RAFT_MISMO_NODO=true`:
 
 ```bash
-elixir --sname levantar_vuelo -S mix run --no-halt
+RAFT_MISMO_NODO=true elixir --sname levantar_vuelo -S mix run --no-halt
 ```
 
-`NODO` es ese nombre (por defecto `levantar_vuelo`). En Windows, si no hay ningún servidor en el puerto 4000, el script lo levanta así en otra ventana. Si el servidor ya está corriendo sin nombre (por ejemplo con `mix run --no-halt`), hay que detenerlo y volver a levantarlo con nombre.
+Sin `RAFT_MISMO_NODO`, cada vuelo tiene una sola réplica: si se la mata, vuelve vacía y no queda ninguna líder que la ponga al día, así que el vuelo deja de vender (es el límite de "menos nodos que réplicas" de la decisión 16 de [`decisiones-de-diseno.md`](../docs/decisiones-de-diseno.md)).
+
+`NODO` es ese nombre (por defecto `levantar_vuelo`). En Windows, si no hay ningún servidor en el puerto 4000, el script lo levanta así en otra ventana. Si el servidor ya está corriendo sin nombre o sin `RAFT_MISMO_NODO` (por ejemplo con `mix run --no-halt`), hay que detenerlo y volver a levantarlo como arriba.
+
+También se puede correr contra el clúster Docker, donde cada réplica está en un nodo distinto y no hace falta `RAFT_MISMO_NODO`:
+
+```bash
+./scripts/caida.sh nodo1 http://localhost:4001
+```
 
 | Etapa | Qué verifica |
 | :--- | :--- |
-| A. Caída sin carga | Publica un vuelo, hace dos compras y mata el proceso. El vuelo vuelve a atender con el mismo cupo y las mismas compras, el reintento con la misma `idempotency_key` devuelve la compra original, y se puede seguir comprando |
-| B. Caídas bajo carga | Un comprador compra sin parar mientras el proceso se mata 3 veces. Los pedidos que encuentran el vuelo caído (503) se reintentan con la misma key. Al final, lo vendido según el servidor coincide con lo confirmado al comprador |
+| A. Caída sin carga | Publica un vuelo, hace dos compras y mata una réplica. El vuelo vuelve a atender con el mismo cupo y las mismas compras, el reintento con la misma `idempotency_key` devuelve la compra original, y se puede seguir comprando |
+| B. Caídas bajo carga | Un comprador compra sin parar mientras se matan réplicas 3 veces. Los pedidos que encuentran el vuelo sin líder (503) se reintentan con la misma key. Al final, lo vendido según el servidor coincide con lo confirmado al comprador |
 
 Termina con `OK: pasaron las 15 verificaciones` o con `ERROR` y código de salida 1.
 
-Prueba la caída de un proceso dentro del nodo. La caída del nodo entero no se puede probar con un solo nodo.
+Prueba la caída de una réplica. La caída de un nodo entero la prueba [`cluster_resiliencia.sh`](#cluster_resilienciash-resiliencia-y-caída-de-nodos-en-docker).
 
-El script usa [`matar_vuelo.exs`](./matar_vuelo.exs), que también se puede ejecutar a mano para tirar cualquier vuelo activo:
+El script usa [`matar_vuelo.exs`](./matar_vuelo.exs), que también se puede ejecutar a mano para tirar una réplica de cualquier vuelo activo:
 
 ```bash
 elixir --sname cliente scripts/matar_vuelo.exs levantar_vuelo ID_DEL_VUELO
@@ -216,13 +226,13 @@ El identificador del vuelo (`carrera1`) tiene que ser el mismo en todas las cons
 ### `carrera_comprador.sh`
 
 ```bash
-./scripts/carrera_comprador.sh NOMBRE VUELO_ID [PEDIDO] [HOST]
+./scripts/carrera_comprador.sh NOMBRE NUMERO_VUELO [PEDIDO] [HOST]
 ```
 
 | Argumento | Significado |
 | :--- | :--- |
 | `NOMBRE` | Usuario con el que compra |
-| `VUELO_ID` | Vuelo por el que compite |
+| `NUMERO_VUELO` | Número del vuelo por el que compite (aerolínea `CARRERA`). Lo busca en el catálogo para conocer su `id`, que asigna el sistema |
 | `PEDIDO` | Asientos que pide en cada compra (por defecto `1`) |
 
 Formas de `PEDIDO`:
@@ -248,12 +258,12 @@ Al final informa cuántos asientos compró, en cuántos pedidos, y cuántos pedi
 ### `carrera_publicar.sh`
 
 ```bash
-./scripts/carrera_publicar.sh VUELO_ID [ASIENTOS] [OFERTA_MS] [HOST]
+./scripts/carrera_publicar.sh NUMERO_VUELO [ASIENTOS] [OFERTA_MS] [HOST]
 ```
 
 | Argumento | Significado | Por defecto |
 | :--- | :--- | :--- |
-| `VUELO_ID` | Identificador del vuelo a publicar | |
+| `NUMERO_VUELO` | Número del vuelo a publicar, de la aerolínea `CARRERA` (el `id` lo asigna el sistema) | |
 | `ASIENTOS` | Cupo como `ventana,pasillo,entre_asientos`; un solo número publica esa cantidad de cada tipo | `10,10,10` |
 | `OFERTA_MS` | Duración de la oferta en milisegundos | `60000` |
 
@@ -311,38 +321,63 @@ Termina con `OK` si, en cada tipo, lo vendido más lo que quedó sin vender coin
 
 ### Si algo no arranca
 
-- **El comprador queda en "Esperando a que se publique el vuelo".** Es lo normal hasta que se ejecuta `carrera_publicar.sh` con el mismo `VUELO_ID` y contra el mismo servidor. También queda así si el servidor no está corriendo.
-- **"No se pudo publicar (HTTP 409)".** Ese `VUELO_ID` ya se usó: elegir otro.
+- **El comprador queda en "Esperando a que se publique el vuelo".** Es lo normal hasta que se ejecuta `carrera_publicar.sh` con el mismo `NUMERO_VUELO` y contra el mismo servidor. También queda así si el servidor no está corriendo.
+- **"No se pudo publicar (HTTP 409)".** Ese `NUMERO_VUELO` ya se usó con otros datos: elegir otro.
 - **"No se pudo publicar (HTTP 000)".** El servidor no responde en esa URL.
+- **El publicador queda en "Esperando a que el vuelo cierre".** No hay compradores que agoten el vuelo; cierra solo al vencer la oferta.
 
 ---
 
-## `cluster_resiliencia.sh`: pruebas de resiliencia y concurrencia cruzada en Docker
+## Clúster Docker de 3 nodos
 
-Evalúa los escenarios reales de clúster distribuido multi-nodo:
+`cluster_test.sh` y `cluster_resiliencia.sh` corren contra los 3 nodos de [`docker-compose.yml`](../docker-compose.yml) (`nodo1`, `nodo2` y `nodo3`, en los puertos 4001, 4002 y 4003). Cada vuelo publicado tiene una réplica Raft en cada nodo.
 
 ```bash
-./scripts/cluster_resiliencia.sh [NODE1_URL] [NODE2_URL] [NODE3_URL]
+docker compose up -d --build
 ```
 
-### Qué prueba:
-1. **Concurrencia Cruzada Multi-Nodo:** Publica un vuelo en `nodo1` y lanza compradores concurrentes en paralelo desde `nodo1`, `nodo2` y `nodo3`, verificando que el actor en `nodo1` serialice las compras sin sobreventa y agote el vuelo con precisión.
-2. **Caída y Restauración de Nodo Docker Real:** Detiene abruptamente un contenedor con `docker stop nodo3`, genera mutaciones (alertas y cierre de vuelos) en `nodo1` y `nodo2`, vuelve a encender el contenedor con `docker start nodo3`, y valida que el handshake Anti-Entropy (`:pg.monitor`) recupere el 100% de los datos y responda `410 Gone` a nuevas compras sobre vuelos cerrados.
-3. **Migración de Sesión SSE entre Nodos:** Un usuario recibe una notificación pendiente al conectarse a `nodo3` (fase PULL); se genera el *tombstone* de lectura y se replica a `nodo2`. Luego el usuario se reconecta a `nodo2` y se comprueba que no recibe ninguna notificación duplicada.
+```bash
+docker compose down
+```
 
+Los dos scripts aceptan las URL de los nodos como argumentos; si se omiten, usan `http://localhost:4001`, `http://localhost:4002` y `http://localhost:4003`. En Windows, `jq` se instala con `winget install jqlang.jq`.
 
-Verifica automáticamente la replicación de datos en tiempo real y la convergencia CvRDT entre 3 nodos independientes:
+## `cluster_test.sh`: replicación del data store (Fase 2)
+
+Verifica la replicación de datos en tiempo real y la convergencia CvRDT entre los 3 nodos:
 
 ```bash
 ./scripts/cluster_test.sh [NODE1_URL] [NODE2_URL] [NODE3_URL]
 ```
 
-Si se omite los argumentos, usa `http://localhost:4001`, `http://localhost:4002` y `http://localhost:4003`.
+| Paso | Qué verifica |
+| :--- | :--- |
+| 1. Conectividad | Los 3 nodos están activos y enlazados |
+| 2. Replicación G-Set de alertas | Una alerta creada en el nodo 1 se consulta de inmediato en los nodos 2 y 3 |
+| 3. Despacho reactivo SSE | Con el stream de notificaciones abierto en el nodo 2, se publica un vuelo en el nodo 1 y llega en vivo el evento `vuelo_publicado` |
+| 4. Compras y cierre | Se compra el cupo desde el nodo 3, llega el aviso `vuelo_cerrado` al nodo 2, y los nodos 1 y 2 responden desde el histórico (`historico_ets`) con 410 a compras posteriores |
 
-### Qué prueba:
-1. **Conectividad:** Verifica que los 3 nodos estén activos y enlazados.
-2. **Replicación G-Set de Alertas:** Publica una alerta en el Nodo 1 y verifica que se consulte de inmediato en el Nodo 2 y Nodo 3.
-3. **Despacho Reactivo SSE:** Abre el stream de notificaciones en el Nodo 2, publica un vuelo en el Nodo 1 y valida la llegada en vivo del evento `vuelo_publicado` al socket del Nodo 2.
-4. **Compras y Cierre:** Compra el cupo del vuelo desde el Nodo 3, valida el aviso `vuelo_cerrado` en el Nodo 2 y verifica que el catálogo histórico (LWW) en el Nodo 1 y 2 pase a `historico_ets` con rechazo 410 Gone para compras posteriores.
+## `cluster_resiliencia.sh`: resiliencia y caída de nodos en Docker
 
-- **El publicador queda en "Esperando a que el vuelo cierre".** No hay compradores que agoten el vuelo; cierra solo al vencer la oferta.
+Detiene y vuelve a levantar contenedores reales, así que necesita `docker` además de `curl` y `jq`:
+
+```bash
+./scripts/cluster_resiliencia.sh [NODE1_URL] [NODE2_URL] [NODE3_URL]
+```
+
+| Escenario | Qué verifica |
+| :--- | :--- |
+| 1. Concurrencia cruzada | Publica un vuelo con 9 asientos en el nodo 1 y compran 3 asientos a la vez desde los 3 nodos. Las compras pasan por la líder del vuelo, que las serializa: el vuelo se agota exactamente, sin sobreventa |
+| 2. Caída de un nodo y anti-entropy (Fase 2) | `docker stop nodo3`, se crea una alerta y se cierra un vuelo en los otros nodos, `docker start nodo3`. El nodo vuelto recupera la alerta y el histórico por anti-entropy y responde 410 a compras sobre el vuelo cerrado |
+| 3. Migración de sesión SSE | Un usuario recibe una notificación pendiente en el nodo 3; la marca de leída se replica, y al reconectarse al nodo 2 no la recibe de nuevo |
+| 4. Caída del nodo líder (Raft, Fase 3) | Publica un vuelo de 10 ventanas y compran dos usuarios. Busca en qué nodo está la réplica líder y detiene ese contenedor: otra réplica asume, se sigue comprando y ninguna compra se pierde. Al volver el contenedor, la líder nueva recrea la réplica que faltaba, que se pone al día y sale de `recovering`, y se puede comprar también desde ese nodo |
+
+El escenario 4 muestra las réplicas del vuelo en cada momento (nodo, rol, si está en `recovering`, ventanas y compras), consultándolas con `docker exec ... rpc`:
+
+```
+Réplicas con nodo1 caído:
+nodo3@nodo3 follower recovering=false ventana=7 compras=3
+nodo2@nodo2 leader recovering=false ventana=7 compras=3
+```
+
+Termina con `TODAS LAS PRUEBAS DE RESILIENCIA EN CLÚSTER PASARON EXITOSAMENTE.` o con `[FALLA]` y código de salida 1. Si falla con un contenedor detenido, el script lo vuelve a levantar antes de salir.

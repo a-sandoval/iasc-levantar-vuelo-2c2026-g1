@@ -15,14 +15,16 @@ defmodule LevantarVuelo.Web.Router do
   alias LevantarVuelo.Web.SseController
   alias LevantarVuelo.Web.VueloView
 
-  plug Plug.Logger
-  plug Plug.Parsers,
+  plug(Plug.Logger)
+
+  plug(Plug.Parsers,
     parsers: [:json],
     pass: ["application/json"],
     json_decoder: Jason
+  )
 
-  plug :match
-  plug :dispatch
+  plug(:match)
+  plug(:dispatch)
 
   # ============================================================================
   # Endpoints REST
@@ -37,12 +39,26 @@ defmodule LevantarVuelo.Web.Router do
           vuelo: VueloView.publico(estado)
         })
 
+      # Reintento: ya había un vuelo con esa aerolínea, número y fecha, con los mismos datos
+      {:ok, :ya_publicado, estado} ->
+        json_response(conn, 200, %{
+          status: "vuelo_ya_publicado",
+          vuelo: VueloView.publico(estado)
+        })
+
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
           mensaje:
-            "Se requiere origen, destino, tipo_avion, fecha_hora, tiempo_oferta_ms y asientos " <>
-              "(cantidades enteras por tipo ventana, pasillo y/o entre_asientos, con al menos un asiento)"
+            "Se requiere aerolinea, numero_vuelo, origen, destino, tipo_avion, fecha_hora, " <>
+              "tiempo_oferta_ms y asientos (cantidades enteras por tipo ventana, pasillo y/o " <>
+              "entre_asientos, con al menos un asiento). El id lo asigna el sistema"
+        })
+
+      {:error, :no_disponible} ->
+        json_response(conn, 503, %{
+          error: "no_disponible",
+          mensaje: "El vuelo no pudo formar su grupo de réplicas; reintentar con los mismos datos"
         })
 
       {:error, :fecha_invalida} ->
@@ -54,7 +70,8 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :vuelo_ya_existe} ->
         json_response(conn, 409, %{
           error: "vuelo_ya_existe",
-          mensaje: "Ya existe un vuelo activo o historico con el ID especificado"
+          mensaje:
+            "Ya existe un vuelo con esa aerolínea, número y fecha y hora, publicado con otros datos"
         })
 
       {:error, reason} ->
@@ -181,7 +198,8 @@ defmodule LevantarVuelo.Web.Router do
           error: "sin_cupo_del_tipo",
           solicitado: Vuelo.detalle_solicitado(pedido),
           disponibles: disponibles_actuales(vuelo_id),
-          mensaje: "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
+          mensaje:
+            "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
         })
 
       {:error, :asientos_invalidos} ->
@@ -195,13 +213,15 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :tipo_asiento_invalido} ->
         json_response(conn, 400, %{
           error: "tipo_asiento_invalido",
-          mensaje: "El tipo de asiento debe ser ventana, pasillo, entre_asientos o null (sin preferencia)"
+          mensaje:
+            "El tipo de asiento debe ser ventana, pasillo, entre_asientos o null (sin preferencia)"
         })
 
       {:error, :idempotency_key_en_conflicto} ->
         json_response(conn, 409, %{
           error: "idempotency_key_en_conflicto",
-          mensaje: "La idempotency_key ya fue usada en este vuelo por otro usuario o para otro tipo de asiento"
+          mensaje:
+            "La idempotency_key ya fue usada en este vuelo por otro usuario o para otro tipo de asiento"
         })
 
       {:error, :no_disponible} ->
@@ -238,7 +258,8 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
-          mensaje: "Se requiere vuelo_id y usuario_id como texto (idempotency_key es opcional, también texto)"
+          mensaje:
+            "Se requiere vuelo_id y usuario_id como texto (idempotency_key es opcional, también texto)"
         })
     end
   end
@@ -331,6 +352,8 @@ defmodule LevantarVuelo.Web.Router do
 
   defp extraer_filtros(params) do
     %{
+      aerolinea: params["aerolinea"],
+      numero_vuelo: params["numero_vuelo"],
       origen: params["origen"],
       destino: params["destino"],
       estado: params["estado"],
@@ -348,5 +371,4 @@ defmodule LevantarVuelo.Web.Router do
       _ -> nil
     end
   end
-
 end

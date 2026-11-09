@@ -12,6 +12,9 @@ set -e
 #      -> verificación de recuperación completa en nodo3 sin pérdida de datos.
 #   3. Migración de sesión SSE entre nodos: entrega diferida en un nodo,
 #      generación de tombstone y reconexión en otro nodo sin duplicación.
+#   4. Caída del nodo líder de un vuelo (Raft, Fase 3): docker stop del nodo
+#      donde está la líder -> se elige otra y se sigue vendiendo sin perder
+#      compras -> docker start -> la réplica se recrea y se pone al día.
 #
 # Uso:
 #   ./scripts/cluster_resiliencia.sh [N1_URL] [N2_URL] [N3_URL]
@@ -29,7 +32,7 @@ USR_PART="user_part_$S"
 USR_MIGRA="user_migra_$S"
 
 echo "===================================================================="
-echo "Iniciando Pruebas de Resiliencia y Clúster Docker (Fase 2)"
+echo "Iniciando Pruebas de Resiliencia y Clúster Docker (Fases 2 y 3)"
 echo "Nodo 1: $N1"
 echo "Nodo 2: $N2"
 echo "Nodo 3: $N3"
@@ -48,8 +51,11 @@ done
 # ------------------------------------------------------------------------------
 echo -e "\n=== 1. Concurrencia Cruzada Multi-Nodo (3 nodos comprando en paralelo) ==="
 echo "Publicando vuelo $VUELO_CARRERA en Nodo 1 con 9 asientos..."
-curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_CARRERA\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"B737\", \"fecha_hora\": \"2026-11-20T10:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 9}}" | jq .
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_CARRERA\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"B737\", \"fecha_hora\": \"2026-11-20T10:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 9}}")
+echo "$RESPUESTA" | jq .
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_CARRERA=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo "Lanzando compras concurrentes de 3 asientos desde Nodo 1, Nodo 2 y Nodo 3..."
 curl -s -X POST "$N1/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u1\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
@@ -78,17 +84,31 @@ fi
 # 2. Caída y Restauración de Contenedor Docker (Anti-Entropy Catch-Up)
 # ------------------------------------------------------------------------------
 echo -e "\n=== 2. Caída y Restauración de Contenedor Docker (Catch-Up Anti-Entropy) ==="
+# El vuelo se publica antes de la caída: publicar exige los 3 nodos (una réplica en cada uno)
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_PARTICION\", \"origen\": \"COR\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-05T12:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}")
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_PARTICION=$(echo "$RESPUESTA" | jq -r .vuelo.id)
+
 echo "Deteniendo contenedor nodo3..."
 docker stop nodo3 > /dev/null
+
+echo "Con nodo3 caído no se puede publicar un vuelo nuevo (faltan nodos para sus 3 réplicas)..."
+HTTP_PUB=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_PARTICION-SIN-NODOS\", \"origen\": \"COR\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-05T12:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}")
+
+if [ "$HTTP_PUB" = "503" ]; then
+  echo "[OK] Sin los 3 nodos, publicar responde 503 en lugar de crear un vuelo con menos réplicas."
+else
+  echo "[FALLA] Publicar con nodo3 caído respondió $HTTP_PUB (se esperaba 503)."
+  exit 1
+fi
 
 echo "Generando alerta y cerrando vuelo en Nodo 1 y Nodo 2 mientras nodo3 esta caido..."
 curl -s -X POST "$N1/alertas" -H "Content-Type: application/json" \
   -d "{\"usuario_id\": \"$USR_PART\", \"origen\": \"COR\", \"destino\": \"BRC\", \"fecha_inicio\": \"2026-12-01\", \"fecha_fin\": \"2026-12-10\"}" | jq .
 
-curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_PARTICION\", \"origen\": \"COR\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-05T12:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}" > /dev/null
-
-# Comprar el único asiento desde nodo2 para cerrarlo
+# Comprar el único asiento desde nodo2 para cerrarlo (2 de 3 réplicas siguen siendo mayoría)
 curl -s -X POST "$N2/reservas" -H "Content-Type: application/json" \
   -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_remoto\", \"tipo_asiento\": \"ventana\"}" > /dev/null
 
@@ -142,8 +162,10 @@ curl -s -X POST "$N1/alertas" -H "Content-Type: application/json" \
   -d "{\"usuario_id\": \"$USR_MIGRA\", \"origen\": \"SCL\", \"destino\": \"MIA\", \"fecha_inicio\": \"2026-11-01\", \"fecha_fin\": \"2026-11-30\"}" > /dev/null
 
 echo "Publicando vuelo mientras $USR_MIGRA esta offline..."
-curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_MIGRACION\", \"origen\": \"SCL\", \"destino\": \"MIA\", \"tipo_avion\": \"B787\", \"fecha_hora\": \"2026-11-10T08:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 5}}" > /dev/null
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_MIGRACION\", \"origen\": \"SCL\", \"destino\": \"MIA\", \"tipo_avion\": \"B787\", \"fecha_hora\": \"2026-11-10T08:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 5}}")
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_MIGRACION=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 sleep 0.5
 
@@ -185,6 +207,130 @@ else
   echo "[OK] Nodo 2 respeto el tombstone replicado: 0 notificaciones duplicadas."
 fi
 rm -f "$SSE2_LOG"
+
+# ------------------------------------------------------------------------------
+# 4. Caída del Nodo Líder de un Vuelo (Consenso Raft, Fase 3)
+# ------------------------------------------------------------------------------
+echo -e "\n=== 4. Caída del Nodo Líder de un Vuelo (Raft) ==="
+
+url_de() {
+  case "$1" in
+    nodo1) echo "$N1" ;;
+    nodo2) echo "$N2" ;;
+    nodo3) echo "$N3" ;;
+  esac
+}
+
+# Lista las réplicas del vuelo vistas desde un contenedor: nodo, rol, recovering, ventanas, compras
+# MSYS_NO_PATHCONV evita que Git Bash convierta /app/... en una ruta de Windows. Se aplica
+# solo a docker exec: exportarlo rompería otras rutas del script, como curl -o /dev/null.
+replicas_de() {
+  MSYS_NO_PATHCONV=1 docker exec "$1" /app/bin/levantar_vuelo rpc "
+    for p <- :pg.get_members(:pg, {:vuelo, \"$VUELO_LIDER\"}) do
+      s = :sys.get_state(p)
+      IO.puts(\"#{node(p)} #{s.raft.role} recovering=#{s.raft.recovering} ventana=#{s.core.disponibles.ventana} compras=#{map_size(s.core.compras)}\")
+    end" 2>/dev/null
+}
+
+comprar_con_reintentos() {
+  local url="$1" usuario="$2" codigo=""
+  for i in $(seq 1 10); do
+    codigo=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$url/reservas" -H "Content-Type: application/json" \
+      -d "{\"vuelo_id\": \"$VUELO_LIDER\", \"usuario_id\": \"$usuario\", \"tipo_asiento\": \"ventana\", \"idempotency_key\": \"k-$usuario\"}")
+    [ "$codigo" = "200" ] && break
+    sleep 0.5
+  done
+  echo "$codigo"
+}
+
+ventanas_en() {
+  curl -s "$1/vuelos/$VUELO_LIDER" | jq -r '.vuelo.disponibles.ventana'
+}
+
+fallar() {
+  echo "[FALLA] $1"
+  docker start "$LIDER" > /dev/null 2>&1 || true
+  exit 1
+}
+
+VUELO_LIDER="VUE-LIDER-$S"
+echo "Publicando vuelo $VUELO_LIDER en Nodo 1 con 10 ventanas (3 réplicas, una por nodo)..."
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_LIDER\", \"origen\": \"EZE\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-15T09:00\", \"tiempo_oferta_ms\": 180000, \"asientos\": {\"ventana\": 10}}")
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_LIDER=$(echo "$RESPUESTA" | jq -r .vuelo.id)
+
+[ "$(comprar_con_reintentos "$N2" ana)" = "200" ] || fallar "ana no pudo comprar antes de la caída."
+[ "$(comprar_con_reintentos "$N3" beto)" = "200" ] || fallar "beto no pudo comprar antes de la caída."
+
+echo "Réplicas antes de la caída:"
+replicas_de nodo2
+
+LIDER=$(replicas_de nodo2 | awk '$2 == "leader" { split($1, n, "@"); print n[1] }')
+[ -n "$LIDER" ] || fallar "no se encontró la réplica líder del vuelo."
+
+SOBREVIVIENTES=()
+for nodo in nodo1 nodo2 nodo3; do
+  [ "$nodo" != "$LIDER" ] && SOBREVIVIENTES+=("$nodo")
+done
+URL_A="$(url_de "${SOBREVIVIENTES[0]}")"
+URL_B="$(url_de "${SOBREVIVIENTES[1]}")"
+
+echo "Deteniendo el contenedor de la líder ($LIDER)..."
+docker stop "$LIDER" > /dev/null
+
+CODIGO=$(comprar_con_reintentos "$URL_A" carla)
+if [ "$CODIGO" = "200" ]; then
+  echo "[OK] Con la líder caída se elige otra y carla compra desde ${SOBREVIVIENTES[0]}."
+else
+  fallar "carla no pudo comprar con la líder caída (último código: $CODIGO)."
+fi
+
+VENTANAS=$(ventanas_en "$URL_B")
+if [ "$VENTANAS" = "7" ]; then
+  echo "[OK] ${SOBREVIVIENTES[1]} ve las 3 compras (quedan 7 ventanas): no se perdió ninguna."
+else
+  fallar "se esperaban 7 ventanas en ${SOBREVIVIENTES[1]} y hay $VENTANAS."
+fi
+
+echo "Réplicas con $LIDER caído:"
+replicas_de "${SOBREVIVIENTES[0]}"
+
+echo "Reiniciando el contenedor $LIDER..."
+docker start "$LIDER" > /dev/null
+URL_VUELTA="$(url_de "$LIDER")"
+for i in $(seq 1 60); do
+  curl -s --max-time 1 "$URL_VUELTA/vuelos" > /dev/null 2>&1 && break
+  sleep 0.5
+done
+
+echo "Esperando que la líder nueva recree la réplica de $LIDER y la ponga al día..."
+AL_DIA=0
+for i in $(seq 1 30); do
+  if replicas_de "$LIDER" | grep "^$LIDER@" | grep -q "recovering=false ventana=7 compras=3"; then
+    AL_DIA=1
+    break
+  fi
+  sleep 1
+done
+
+if [ "$AL_DIA" -eq 1 ]; then
+  echo "[OK] La réplica de $LIDER se recreó, se puso al día (7 ventanas, 3 compras) y salió de recovering."
+else
+  replicas_de "$LIDER"
+  fallar "la réplica de $LIDER no se recreó o no se puso al día."
+fi
+
+CODIGO=$(comprar_con_reintentos "$URL_VUELTA" dani)
+VENTANAS=$(ventanas_en "$URL_A")
+if [ "$CODIGO" = "200" ] && [ "$VENTANAS" = "6" ]; then
+  echo "[OK] dani compra desde $LIDER y todas las réplicas quedan con 6 ventanas."
+else
+  fallar "la compra desde $LIDER devolvió $CODIGO y quedan $VENTANAS ventanas (se esperaban 200 y 6)."
+fi
+
+echo "Réplicas al final:"
+replicas_de "$LIDER"
 
 echo -e "\n===================================================================="
 echo "TODAS LAS PRUEBAS DE RESILIENCIA EN CLÚSTER PASARON EXITOSAMENTE."

@@ -12,7 +12,17 @@
     },
     {
       "key": "vuelo_id",
-      "value": "VUE-POSTMAN-1",
+      "value": "VUE-4e693bfd3a065c7b",
+      "type": "string"
+    },
+    {
+      "key": "vuelo_multi_id",
+      "value": "VUE-a1d8d0c9d79fdc9d",
+      "type": "string"
+    },
+    {
+      "key": "vuelo_mixto_id",
+      "value": "VUE-49ea8903d1c8500d",
       "type": "string"
     }
   ],
@@ -71,6 +81,22 @@
     },
     {
       "name": "2. Publicar Vuelo (POST /vuelos)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 200 || pm.response.code === 201) {",
+              "    var res = pm.response.json();",
+              "    if (res.vuelo && res.vuelo.id) {",
+              "        pm.collectionVariables.set(\"vuelo_id\", res.vuelo.id);",
+              "    }",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
       "request": {
         "method": "POST",
         "header": [
@@ -81,7 +107,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"id\": \"{{vuelo_id}}\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"1234\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -113,6 +139,16 @@
             "vuelos"
           ],
           "query": [
+            {
+              "key": "aerolinea",
+              "value": "AR",
+              "disabled": true
+            },
+            {
+              "key": "numero_vuelo",
+              "value": "1234",
+              "disabled": true
+            },
             {
               "key": "origen",
               "value": "EZE",
@@ -350,6 +386,22 @@
     },
     {
       "name": "11. Publicar Vuelo para Compra Múltiple (POST /vuelos)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 200 || pm.response.code === 201) {",
+              "    var res = pm.response.json();",
+              "    if (res.vuelo && res.vuelo.id) {",
+              "        pm.collectionVariables.set(\"vuelo_multi_id\", res.vuelo.id);",
+              "    }",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
       "request": {
         "method": "POST",
         "header": [
@@ -360,7 +412,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"id\": \"{{vuelo_id}}-MULTI\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"2345\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -390,7 +442,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MULTI\",\n  \"usuario_id\": \"postman_familia\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 1\n  },\n  \"idempotency_key\": \"idem-postman-multi-1\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_multi_id}}\",\n  \"usuario_id\": \"postman_familia\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 1\n  },\n  \"idempotency_key\": \"idem-postman-multi-1\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -420,7 +472,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MULTI\",\n  \"usuario_id\": \"postman_tarde\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1\n  }\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_multi_id}}\",\n  \"usuario_id\": \"postman_tarde\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1\n  }\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -450,7 +502,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MULTI\",\n  \"usuario_id\": \"postman_indeciso\",\n  \"tipo_asiento\": null,\n  \"idempotency_key\": \"idem-postman-sin-preferencia-1\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_multi_id}}\",\n  \"usuario_id\": \"postman_indeciso\",\n  \"tipo_asiento\": null,\n  \"idempotency_key\": \"idem-postman-sin-preferencia-1\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -470,6 +522,22 @@
     },
     {
       "name": "15. Publicar Vuelo para Lista Mezclada (POST /vuelos)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 200 || pm.response.code === 201) {",
+              "    var res = pm.response.json();",
+              "    if (res.vuelo && res.vuelo.id) {",
+              "        pm.collectionVariables.set(\"vuelo_mixto_id\", res.vuelo.id);",
+              "    }",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
       "request": {
         "method": "POST",
         "header": [
@@ -480,7 +548,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"id\": \"{{vuelo_id}}-MIXTO\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Airbus 320\",\n  \"fecha_hora\": \"2026-11-20T09:15\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"5678\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Airbus 320\",\n  \"fecha_hora\": \"2026-11-20T09:15\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -510,7 +578,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MIXTO\",\n  \"usuario_id\": \"postman_grupo\",\n  \"asientos\": [\n    {\n      \"tipo_asiento\": \"ventana\",\n      \"cantidad\": 1\n    },\n    {\n      \"tipo_asiento\": null,\n      \"cantidad\": 2\n    }\n  ],\n  \"idempotency_key\": \"idem-postman-grupo-1\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_mixto_id}}\",\n  \"usuario_id\": \"postman_grupo\",\n  \"asientos\": [\n    {\n      \"tipo_asiento\": \"ventana\",\n      \"cantidad\": 1\n    },\n    {\n      \"tipo_asiento\": null,\n      \"cantidad\": 2\n    }\n  ],\n  \"idempotency_key\": \"idem-postman-grupo-1\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -540,7 +608,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MIXTO\",\n  \"usuario_id\": \"postman_intruso\",\n  \"tipo_asiento\": \"pasillo\",\n  \"idempotency_key\": \"idem-postman-grupo-1\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_mixto_id}}\",\n  \"usuario_id\": \"postman_intruso\",\n  \"tipo_asiento\": \"pasillo\",\n  \"idempotency_key\": \"idem-postman-grupo-1\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -570,7 +638,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}-MIXTO\",\n  \"usuario_id\": \"postman_user\",\n  \"tipo_asiento\": \"business\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_mixto_id}}\",\n  \"usuario_id\": \"postman_user\",\n  \"tipo_asiento\": \"business\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -600,7 +668,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"15/11/2026 14:30\",\n  \"asientos\": {\n    \"ventana\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"9999\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"15/11/2026 14:30\",\n  \"asientos\": {\n    \"ventana\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"

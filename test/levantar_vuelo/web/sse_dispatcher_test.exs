@@ -4,8 +4,20 @@ defmodule LevantarVuelo.Web.SseDispatcherTest do
   alias LevantarVuelo.Store.Notificaciones
   alias LevantarVuelo.Vuelo
 
-  # Espera a que el dispatcher haya procesado los eventos que tenía encolados
-  defp esperar_dispatcher, do: :sys.get_state(LevantarVuelo.Web.SseDispatcher)
+  # Reintenta `condicion` hasta que devuelva algo truthy o se agoten los intentos
+  defp esperar(condicion, intentos \\ 100) do
+    case condicion.() do
+      resultado when resultado not in [nil, false] ->
+        resultado
+
+      _ when intentos > 0 ->
+        Process.sleep(10)
+        esperar(condicion, intentos - 1)
+
+      _ ->
+        flunk("la condición no se cumplió a tiempo")
+    end
+  end
 
   test "las notificaciones de un vuelo vencen: la de publicación al terminar la oferta y la de cierre tras la retención" do
     usuario = "user_disp_#{System.unique_integer([:positive])}"
@@ -14,9 +26,10 @@ defmodule LevantarVuelo.Web.SseDispatcherTest do
 
     antes = System.system_time(:millisecond)
 
-    {:ok, _} =
+    {:ok, %{id: vuelo_id}} =
       Vuelo.publicar(%{
-        "id" => vuelo_id,
+        "aerolinea" => "AR",
+        "numero_vuelo" => vuelo_id,
         "origen" => "EZE",
         "destino" => "GRU",
         "tipo_avion" => "Boeing 737",
@@ -27,10 +40,18 @@ defmodule LevantarVuelo.Web.SseDispatcherTest do
 
     # Comprar el único asiento cierra el vuelo
     {:ok, _} = Vuelo.comprar(vuelo_id, "comprador", "ventana")
-    esperar_dispatcher()
+
+    notificaciones =
+      esperar(fn ->
+        case Notificaciones.obtener_pendientes(usuario) do
+          [_, _] = notifs -> notifs
+          _ -> false
+        end
+      end)
+
     despues = System.system_time(:millisecond)
 
-    assert [publicado, cerrado] = Notificaciones.obtener_pendientes(usuario)
+    assert [publicado, cerrado] = notificaciones
     assert publicado.tipo == "vuelo_publicado"
     assert cerrado.tipo == "vuelo_cerrado"
 

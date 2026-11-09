@@ -12,9 +12,10 @@ Sistema concurrente y distribuido de reserva y compra de pasajes en ofertas de a
 
 * **Hot Path Transaccional (CP):**
   * **Inventario estrictamente decreciente y atómico:** Las compras descuentan cupos en firme (`:ventana`, `:pasillo`, `:entre_asientos`). No existen reservas pendientes ni sobreventas (*zero overbooking*).
-  * **Functional Core determinista (`LevantarVuelo.Vuelo.Core`):** Máquina de estados pura sin efectos colaterales (timestamps e IDs inyectados desde la frontera), lista para replicación por log de consenso (Raft / `:ra` en Fase 3).
+  * **Functional Core determinista (`LevantarVuelo.Vuelo.Core`):** Máquina de estados pura sin efectos colaterales (timestamps e IDs inyectados desde la frontera), replicada por el log de consenso Raft.
+  * **Consenso Raft propio y 100% en memoria (`LevantarVuelo.Raft`):** Cada vuelo activo tiene N réplicas (`RAFT_CLUSTER_SIZE`, 3 por defecto) en nodos distintos. Una compra se confirma recién cuando la tiene la mayoría; si cae la líder, otra réplica asume y el vuelo sigue vendiendo. Detalle en la decisión 16 de [`docs/decisiones-de-diseno.md`](docs/decisiones-de-diseno.md).
   * **Idempotencia transaccional:** Tolera reintentos de red sin cobros duplicados mediante `idempotency_key`.
-  * **Imperative Shell (`LevantarVuelo.Vuelo`):** Actor GenServer que serializa compras en su mailbox, programa temporizadores monotónicos de expiración (`Process.send_after/3`) y publica su ubicación transparente en el grupo `:pg` (`:vuelos_activos` y `{:vuelo, id}`).
+  * **Imperative Shell (`LevantarVuelo.Vuelo`):** Cada réplica es un GenServer que ejecuta los efectos de Raft (timers, mensajes a las otras réplicas con `GenServer.cast/2`), aplica las entradas confirmadas sobre su `Core` y publica su ubicación en `:pg` (`:vuelos_activos`, `{:vuelo, id}` y `{:vuelo, id, réplica}`). Solo la líder tiene el temporizador de vencimiento de la oferta.
 * **Cold Path de Catálogo e Históricos (AP):**
   * **Almacén en RAM (`LocalStore`):** Tablas `:ets` con concurrencia habilitada (`read_concurrency: true`, `write_concurrency: true`).
   * **Repositorios de Dominio:** Encapsulan el acceso a datos (`VuelosHistoricos`, `Suscripciones` y `Notificaciones`).
@@ -82,8 +83,8 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 | :--- | :--- | :--- | :--- | :--- |
 | `POST` | `/alertas` | Registra interés de un usuario en una ruta y rango de fechas | JSON: `usuario_id`, `origen`, `destino`, `fecha_inicio`, `fecha_fin` (fechas `AAAA-MM-DD`) | `201 Created`, `400 Bad Request` |
 | `GET` | `/alertas` | Consulta todas las rutas suscritas por un usuario | Query param: `?usuario_id=...` | `200 OK`, `400 Bad Request` |
-| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado | JSON:  `id` *(opc)*, `origen`, `destino`, `tipo_avion`, `fecha_hora` (`AAAA-MM-DDTHH:MM`), `asientos`, `tiempo_oferta_ms` | `201 Created`, `409 Conflict`, `400 Bad Request` |
-| `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Query params opcionales: `origen`, `destino`, `estado` (`activo`\|`agotado`\|`expirado`), `min_ventana`, `min_pasillo`, `min_entre_asientos` | `200 OK` |
+| `POST` | `/vuelos` | Publica un nuevo vuelo con oferta por tiempo limitado. El `id` lo asigna el sistema a partir de aerolínea, número y fecha y hora | JSON: `aerolinea`, `numero_vuelo`, `origen`, `destino`, `tipo_avion`, `fecha_hora` (`AAAA-MM-DDTHH:MM`), `asientos`, `tiempo_oferta_ms` | `201 Created`, `200 OK` (reintento con los mismos datos), `409 Conflict`, `400 Bad Request`, `503 Service Unavailable` |
+| `GET` | `/vuelos` | Catálogo unificado (memoria activa en RAM + histórico en ETS) | Query params opcionales: `aerolinea`, `numero_vuelo`, `origen`, `destino`, `estado` (`activo`\|`agotado`\|`expirado`), `min_ventana`, `min_pasillo`, `min_entre_asientos` | `200 OK` |
 | `GET` | `/vuelos/:id` | Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
 | `GET` | `/vuelos/:id/reservas` | Consulta el historial de compras de un vuelo. Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
 | `POST` | `/reservas` | Compra atómica de uno o varios asientos, con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento` (un asiento) **o** `asientos` (varios, p. ej. `{"ventana": 2, "pasillo": 1}`; o lista `[{"tipo_asiento": ..., "cantidad": ...}]`). `tipo_asiento` es nulleable: `null` u omitido pide un asiento sin preferencia, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found`, `503 Service Unavailable` |
@@ -158,7 +159,8 @@ Publica una oferta con tipo de avión, fecha y horario, 1 asiento de ventana y 1
 curl -X POST http://localhost:4000/vuelos \
   -H "Content-Type: application/json" \
   -d '{
-    "id": "VUE-OFERTA-10",
+    "aerolinea": "AR",
+    "numero_vuelo": "1234",
     "origen": "EZE",
     "destino": "MAD",
     "tipo_avion": "Boeing 737",
@@ -172,18 +174,25 @@ curl -X POST http://localhost:4000/vuelos \
 {
   "status": "vuelo_publicado",
   "vuelo": {
-    "id": "VUE-OFERTA-10",
+    "id": "VUE-4e693bfd3a065c7b",
+    "aerolinea": "AR",
+    "numero_vuelo": "1234",
     "origen": "EZE",
     "destino": "MAD",
     "tipo_avion": "Boeing 737",
     "fecha_hora": "2026-11-15T14:30",
     "tiempo_oferta_ms": 120000,
     "disponibles": {"ventana": 1, "pasillo": 1, "entre_asientos": 0},
+    "asientos_iniciales": {"ventana": 1, "pasillo": 1, "entre_asientos": 0},
     "estado": "activo"
   }
 }
 ```
 *(En la terminal de SSE verás ingresar inmediatamente la alerta `vuelo_publicado` para el usuario `pedro` dado que la fecha del vuelo coincide con su mes de interés).*
+
+**El `id` lo asigna el sistema.** Un vuelo se identifica por aerolínea, número de vuelo y fecha y hora de salida, y el `id` se deriva de esos tres datos; si el pedido trae un `id`, se ignora. El `id` de la respuesta es el que se usa después para comprar y consultar. También se puede buscar el vuelo por aerolínea y número: `GET /vuelos?aerolinea=AR&numero_vuelo=1234`.
+
+**Reintentos.** Publicar otra vez el mismo vuelo (misma aerolínea, número y fecha y hora) con los mismos datos responde `200` con `"status": "vuelo_ya_publicado"` y el vuelo que ya existía, sin publicarlo dos veces. Con otros datos (otra ruta, otros asientos u otro tiempo de oferta) responde `409` (`vuelo_ya_existe`).
 
 ---
 
@@ -198,7 +207,9 @@ curl http://localhost:4000/vuelos
   "total_historicos": 0,
   "vuelos_activos": [
     {
-      "id": "VUE-OFERTA-10",
+      "id": "VUE-4e693bfd3a065c7b",
+      "aerolinea": "AR",
+      "numero_vuelo": "1234",
       "origen": "EZE",
       "destino": "MAD",
       "tipo_avion": "Boeing 737",
@@ -220,7 +231,7 @@ Compra el asiento de ventana enviando una clave de idempotencia:
 curl -X POST http://localhost:4000/reservas \
   -H "Content-Type: application/json" \
   -d '{
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "usuario_id": "carlos",
     "tipo_asiento": "ventana",
     "idempotency_key": "k-carlos-1"
@@ -233,7 +244,7 @@ curl -X POST http://localhost:4000/reservas \
   "compra": {
     "id": "k-carlos-1",
     "usuario_id": "carlos",
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "asientos": {"ventana": 1},
     "solicitado": [{"tipo_asiento": "ventana", "cantidad": 1}],
     "timestamp": 1775775939000
@@ -249,7 +260,7 @@ En lugar de `tipo_asiento` se puede enviar `asientos` con la cantidad por tipo. 
 curl -i -X POST http://localhost:4000/reservas \
   -H "Content-Type: application/json" \
   -d '{
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "usuario_id": "familia",
     "asientos": {"ventana": 1, "pasillo": 1},
     "idempotency_key": "k-familia-1"
@@ -275,7 +286,7 @@ Si hay cupo para todo, responde `200 OK` con `"asientos": {"ventana": 1, "pasill
   "compra": {
     "id": "k-indeciso-1",
     "usuario_id": "indeciso",
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "solicitado": [{"tipo_asiento": null, "cantidad": 1}],
     "asientos": {"pasillo": 1},
     "timestamp": 1775775939000
@@ -292,7 +303,7 @@ Reenviar exactamente la misma petición con `idempotency_key: "k-carlos-1"`:
 curl -X POST http://localhost:4000/reservas \
   -H "Content-Type: application/json" \
   -d '{
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "usuario_id": "carlos",
     "tipo_asiento": "ventana",
     "idempotency_key": "k-carlos-1"
@@ -305,7 +316,7 @@ curl -X POST http://localhost:4000/reservas \
   "compra": {
     "id": "k-carlos-1",
     "usuario_id": "carlos",
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "asientos": {"ventana": 1},
     "solicitado": [{"tipo_asiento": "ventana", "cantidad": 1}],
     "timestamp": 1775775939000
@@ -321,7 +332,7 @@ Intentar comprar otro asiento de ventana cuando el stock de ventana ya es 0:
 curl -i -X POST http://localhost:4000/reservas \
   -H "Content-Type: application/json" \
   -d '{
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "usuario_id": "lucia",
     "tipo_asiento": "ventana"
   }'
@@ -344,7 +355,7 @@ Comprar el último asiento restante (`pasillo`):
 curl -X POST http://localhost:4000/reservas \
   -H "Content-Type: application/json" \
   -d '{
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "usuario_id": "maria",
     "tipo_asiento": "pasillo",
     "idempotency_key": "k-maria-2"
@@ -354,14 +365,16 @@ Al llegar a 0 asientos totales, el actor del vuelo vuelca el snapshot final a `:
 
 #### A. Consulta de estado post-mortem (`GET /vuelos/:id`):
 ```bash
-curl http://localhost:4000/vuelos/VUE-OFERTA-10
+curl http://localhost:4000/vuelos/VUE-4e693bfd3a065c7b
 ```
 **Respuesta esperada (`200 OK` desde ETS):**
 ```json
 {
   "origen_datos": "historico_ets",
   "vuelo": {
-    "id": "VUE-OFERTA-10",
+    "id": "VUE-4e693bfd3a065c7b",
+    "aerolinea": "AR",
+    "numero_vuelo": "1234",
     "estado": "agotado",
     "disponibles": {"ventana": 0, "pasillo": 0, "entre_asientos": 0}
   }
@@ -373,7 +386,7 @@ curl http://localhost:4000/vuelos/VUE-OFERTA-10
 curl -i -X POST http://localhost:4000/reservas \
   -H "Content-Type: application/json" \
   -d '{
-    "vuelo_id": "VUE-OFERTA-10",
+    "vuelo_id": "VUE-4e693bfd3a065c7b",
     "usuario_id": "tarde",
     "tipo_asiento": "pasillo"
   }'
@@ -394,14 +407,16 @@ curl -i -X POST http://localhost:4000/reservas \
 Con el vuelo ya cerrado en ETS, se puede auditar el registro completo de compras:
 
 ```bash
-curl http://localhost:4000/vuelos/VUE-OFERTA-10/reservas
+curl http://localhost:4000/vuelos/VUE-4e693bfd3a065c7b/reservas
 ```
 **Respuesta esperada (`200 OK`):**
 ```json
 {
   "origen_datos": "historico_ets",
   "vuelo": {
-    "id": "VUE-OFERTA-10",
+    "id": "VUE-4e693bfd3a065c7b",
+    "aerolinea": "AR",
+    "numero_vuelo": "1234",
     "estado": "agotado",
     "disponibles": {"ventana": 0, "pasillo": 0, "entre_asientos": 0},
     "compras": {

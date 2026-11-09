@@ -1,41 +1,83 @@
 defmodule LevantarVuelo.Vuelo do
   @moduledoc """
-  Actor OTP (GenServer) y Fachada de Dominio para el ciclo de vida de vuelos.
+  Fachada de dominio y réplica (GenServer) de un vuelo activo.
 
-  Responsabilidades:
-  1. Fachada de Casos de Uso (Client API de alto nivel):
-     - `Vuelo.publicar/1`: asigna ID en frontera, levanta el proceso en `VuelosSupervisor` y notifica por SSE.
-     - `Vuelo.comprar/4`: compra atómica con metadata en frontera y Two-Step Fallback (memoria activa -> histórico en ETS).
-     - `Vuelo.obtener/1`: consulta Two-Step Fallback (memoria activa -> histórico en ETS -> 404).
-     - `Vuelo.listar/0`: catálogo unificado de vuelos activos e históricos.
-     - `Vuelo.crear_alerta/3` y `Vuelo.listar_alertas/1`: repositorio G-Set de suscripciones.
+  Cada vuelo activo tiene N réplicas (`RAFT_CLUSTER_SIZE`, por defecto 3), una por nodo, que
+  forman un grupo Raft. Cada réplica es un proceso `Vuelo` que guarda en su estado el protocolo
+  (`%LevantarVuelo.Raft{}`) y el vuelo (`%LevantarVuelo.Vuelo.Core{}`):
 
-  2. Imperative Shell (Actor GenServer por vuelo individual):
-     - Custodia en RAM la máquina de estados pura `LevantarVuelo.Vuelo.Core`.
-     - Serializa compras concurrentes en su mailbox (evita condiciones de carrera y sobreventas).
-     - Publica su ubicación transparente en :pg (`:vuelos_activos` y `{:vuelo, id}`).
-     - Temporizador monotónico de oferta con `Process.send_after/3`.
-     - Graceful Exit ante :agotado o :expirado volcando al histórico en ETS y emitiendo broadcast.
+    * `LevantarVuelo.Raft` decide (elecciones, replicación, qué quedó confirmado) y devuelve
+      efectos.
+    * Este proceso los ejecuta: timers, mensajes a las otras réplicas con `GenServer.cast/2`,
+      aplicar las entradas confirmadas sobre `Core`, responder a quien compró, guardar el
+      histórico y emitir eventos.
+
+  Responsabilidades de la fachada (corren en el proceso de quien llama):
+
+    * `publicar/1`: levanta las réplicas y responde recién cuando el vuelo tiene líder.
+    * `comprar/4`: busca una réplica, sigue la redirección hasta la líder y reintenta si hay una
+      elección en curso. Si el vuelo ya cerró, resuelve contra el histórico.
+    * `obtener/1` y `listar/1`: consultas (pueden estar levemente atrasadas si responde una
+      seguidora sin líder conocida).
+    * `crear_alerta/5` y `listar_alertas/1`.
   """
 
   use GenServer, restart: :transient
 
-  alias LevantarVuelo.Vuelo.Core
-  alias LevantarVuelo.Store.VuelosHistoricos
-  alias LevantarVuelo.Store.VuelosRespaldo
+  alias LevantarVuelo.Raft
   alias LevantarVuelo.Store.Suscripciones
+  alias LevantarVuelo.Store.VuelosHistoricos
+  alias LevantarVuelo.Vuelo.Core
   alias LevantarVuelo.VuelosSupervisor
   alias LevantarVuelo.Web.SseDispatcher
+
+  require Logger
+
+  # Reintentos de una compra mientras no hay líder (espera creciente: 20, 40, 80, 160, 320 ms)
+  @reintentos_compra 5
+  @espera_inicial_ms 20
+
+  # Una réplica de otro nodo que falta en :pg por más de este tiempo se vuelve a crear
+  @recrear_replica_tras_ms 1_000
+
+  @config_raft_por_defecto [
+    cluster_size: 3,
+    mismo_nodo: false,
+    heartbeat_ms: 50,
+    election_min_ms: 150,
+    election_max_ms: 300,
+    election_short_ms: 10,
+    publicar_timeout_ms: 1_000
+  ]
+
+  @doc false
+  def raft_config(clave) do
+    Application.get_env(:levantar_vuelo, :raft, [])
+    |> Keyword.get(clave, Keyword.fetch!(@config_raft_por_defecto, clave))
+  end
 
   # ============================================================================
   # 1. API Pública de Alto Nivel (Casos de Uso del Dominio)
   # ============================================================================
 
   @doc """
-  Publica un nuevo vuelo: valida requerimientos, asigna ID en frontera si falta,
-  inicia el actor bajo `VuelosSupervisor` y emite el evento al bus SSE.
+  Publica un nuevo vuelo: valida los datos, fija `publicado_en` y `vence_en` una sola vez,
+  levanta las réplicas y espera a que el grupo tenga líder con su `:no_op` confirmado. Recién
+  entonces emite el evento al bus SSE. Si no se forma un grupo con mayoría a tiempo, detiene
+  las réplicas y responde `{:error, :no_disponible}`.
+
+  Un vuelo se identifica por aerolínea, número de vuelo y fecha y hora de salida. El `id` es
+  interno: se deriva de esa clave (ver `id_para/3`) y se ignora cualquier `id` que mande el
+  cliente. Así la publicación se puede reintentar sin duplicar el vuelo:
+
+    * Si el vuelo ya existe (activo o en el histórico) con los mismos datos, devuelve
+      `{:ok, :ya_publicado, vuelo}` sin crear nada ni volver a emitir el evento.
+    * Si existe con otros datos, responde `{:error, :vuelo_ya_existe}`.
+    * Si existe pero no hay líder que responda, no se puede comparar: `{:error, :no_disponible}`.
   """
   def publicar(params) when is_map(params) do
+    aerolinea = params["aerolinea"] || params[:aerolinea]
+    numero_vuelo = params["numero_vuelo"] || params[:numero_vuelo]
     origen = params["origen"] || params[:origen]
     destino = params["destino"] || params[:destino]
     tipo_avion = params["tipo_avion"] || params[:tipo_avion]
@@ -43,51 +85,28 @@ defmodule LevantarVuelo.Vuelo do
     asientos = params["asientos"] || params[:asientos]
     tiempo_oferta_ms = params["tiempo_oferta_ms"] || params[:tiempo_oferta_ms]
 
-    if is_binary(origen) and origen != "" and
-         is_binary(destino) and destino != "" and
-         is_binary(tipo_avion) and tipo_avion != "" and
-         is_binary(fecha_hora) and fecha_hora != "" and
+    if texto?(aerolinea) and texto?(numero_vuelo) and
+         texto?(origen) and texto?(destino) and texto?(tipo_avion) and texto?(fecha_hora) and
          asientos_validos?(asientos) and
          is_integer(tiempo_oferta_ms) and tiempo_oferta_ms > 0 do
-      id =
-        case params["id"] || params[:id] do
-          val when is_binary(val) and val != "" -> val
-          _ -> generar_id()
+      id = id_para(aerolinea, numero_vuelo, fecha_hora)
+
+      if fecha_hora_valida?(fecha_hora) do
+        case vuelo_existente(id) do
+          :no_existe ->
+            crear_vuelo(params, id, tiempo_oferta_ms)
+
+          {:existe, vuelo} ->
+            if misma_publicacion?(vuelo, Core.new(Map.put(params, :id, id))),
+              do: {:ok, :ya_publicado, vuelo},
+              else: {:error, :vuelo_ya_existe}
+
+          # Activo pero sin líder que responda: no se puede comparar, que reintente
+          :existe_sin_estado ->
+            {:error, :no_disponible}
         end
-
-      cond do
-        not fecha_hora_valida?(fecha_hora) ->
-          {:error, :fecha_invalida}
-
-        donde_esta(id) != :error ->
-          {:error, :vuelo_ya_existe}
-
-        match?({:ok, _}, VuelosHistoricos.obtener(id)) ->
-          {:error, :vuelo_ya_existe}
-
-        true ->
-          vuelo_params =
-            params
-            |> Map.put("id", id)
-            |> Map.put(:id, id)
-
-          case VuelosSupervisor.iniciar_vuelo(vuelo_params) do
-            {:ok, _pid} ->
-              # Con ofertas muy cortas el actor puede haber cerrado: se resuelve igual vía histórico
-              with {:ok, _origen_datos, estado_vuelo} <- obtener(id) do
-                ahora = System.system_time(:millisecond)
-                evento_vuelo = Map.put(estado_vuelo, :publicado_en, ahora)
-                SseDispatcher.publicar_evento({:vuelo_publicado, evento_vuelo})
-                {:ok, estado_vuelo}
-              end
-
-            {:error, {:already_started, _pid}} ->
-              # Otra publicación concurrente con el mismo ID ganó el registro único
-              {:error, :vuelo_ya_existe}
-
-            {:error, reason} ->
-              {:error, reason}
-          end
+      else
+        {:error, :fecha_invalida}
       end
     else
       {:error, :parametros_invalidos}
@@ -95,12 +114,106 @@ defmodule LevantarVuelo.Vuelo do
   end
 
   @doc """
-  Realiza la compra atómica de uno o más asientos resolviendo el Two-Step Fallback.
+  El `id` interno del vuelo con esa aerolínea, número y fecha y hora de salida: `VUE-` más 16
+  caracteres del SHA-256 de la clave. Es el mismo en cualquier nodo, así que un reintento cae
+  siempre sobre el mismo vuelo. Aerolínea y número no distinguen mayúsculas ni espacios en los
+  extremos.
+  """
+  def id_para(aerolinea, numero_vuelo, fecha_hora) do
+    clave = {normalizar(aerolinea), normalizar(numero_vuelo), String.trim(fecha_hora)}
+
+    hash =
+      :crypto.hash(:sha256, :erlang.term_to_binary(clave))
+      |> binary_part(0, 8)
+      |> Base.encode16(case: :lower)
+
+    "VUE-" <> hash
+  end
+
+  defp normalizar(texto), do: texto |> String.trim() |> String.upcase()
+
+  defp crear_vuelo(params, id, tiempo_oferta_ms) do
+    # Datos no deterministas fijados una sola vez, en la frontera: viajan en los attrs
+    # de todas las réplicas, así un reinicio no vuelve a empezar la oferta.
+    publicado_en = System.system_time(:millisecond)
+
+    vuelo_params =
+      params
+      |> Map.put("id", id)
+      |> Map.put(:id, id)
+      |> Map.put(:publicado_en, publicado_en)
+      |> Map.put(:vence_en, publicado_en + tiempo_oferta_ms)
+
+    case VuelosSupervisor.iniciar_vuelo_en_cluster(vuelo_params, self()) do
+      {:ok, replicas} ->
+        nodos = Enum.map(replicas, fn {{n, _}, _} -> n end)
+        Logger.info("[Raft] Publicando vuelo #{id}: #{length(replicas)} réplicas creadas en #{inspect(nodos)}. Esperando líder...")
+
+        case esperar_lider(id, replicas) do
+          :ok ->
+            # Con ofertas muy cortas el vuelo puede haber cerrado: se resuelve vía histórico
+            with {:ok, _origen_datos, estado_vuelo} <- obtener(id) do
+              evento_vuelo = Map.put(estado_vuelo, :publicado_en, publicado_en)
+              SseDispatcher.publicar_evento({:vuelo_publicado, evento_vuelo})
+              Logger.info("[Raft] Vuelo #{id} publicado exitosamente con quórum y listo para compras")
+              {:ok, estado_vuelo}
+            end
+
+          {:error, motivo} ->
+            Logger.error("[Raft] Vuelo #{id} no pudo formar quórum a tiempo (#{inspect(motivo)}). Abortando réplicas...")
+            detener_replicas(replicas)
+            {:error, motivo}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # `{:existe, vuelo}` con su estado, `:existe_sin_estado` si está activo pero no se pudo
+  # leer (sin líder), o `:no_existe`.
+  defp vuelo_existente(id) do
+    with :error <- donde_esta(id),
+         :error <- VuelosHistoricos.obtener(id) do
+      :no_existe
+    else
+      {:ok, pid} when is_pid(pid) ->
+        case obtener(id) do
+          {:ok, _origen_datos, vuelo} -> {:existe, vuelo}
+          {:error, _} -> :existe_sin_estado
+        end
+
+      {:ok, historico} ->
+        {:existe, historico}
+    end
+  end
+
+  # Mismos datos de publicación. Se comparan los asientos iniciales y no los disponibles,
+  # que bajan con cada compra. `vuelo` puede ser el struct activo o el mapa del histórico.
+  @campos_publicacion [
+    :aerolinea,
+    :numero_vuelo,
+    :origen,
+    :destino,
+    :tipo_avion,
+    :fecha_hora,
+    :tiempo_oferta_ms,
+    :asientos_iniciales
+  ]
+  defp misma_publicacion?(vuelo, %Core{} = pedido) do
+    Enum.all?(@campos_publicacion, &(Map.get(vuelo, &1) == Map.get(pedido, &1)))
+  end
+
+  @doc """
+  Realiza la compra atómica de uno o más asientos.
 
   El tercer argumento es la selección de asientos, en cualquiera de las formas de
-  `Core.normalizar_seleccion/1`: un tipo (un asiento), `nil` (un asiento sin preferencia,
-  el valor por defecto), un mapa `%{tipo => cantidad}` o una lista de ítems con `tipo_asiento`
-  (puede ser `nil`) y `cantidad`. Se compran todos los asientos pedidos o ninguno.
+  `Core.normalizar_seleccion/1`. Se compran todos los asientos pedidos o ninguno.
+
+  La compra se le pide a cualquier réplica del vuelo; si es seguidora, se sigue la redirección
+  hasta la líder. Mientras hay una elección en curso se reintenta con espera creciente, siempre
+  con la misma clave de idempotencia (si el cliente no mandó una, se usa el `compra_id`). Si el
+  vuelo ya cerró, se resuelve contra el histórico.
   """
   def comprar(vuelo_id, usuario_id, tipo_asiento \\ nil, idempotency_key \\ nil) do
     if texto?(vuelo_id) and texto?(usuario_id) and
@@ -110,21 +223,29 @@ defmodule LevantarVuelo.Vuelo do
         timestamp: System.system_time(:millisecond)
       }
 
-      # 1. Hot Path: consultar proceso vivo en :pg
-      case donde_esta(vuelo_id) do
-        {:ok, pid} ->
-          case reservar(pid, usuario_id, tipo_asiento, idempotency_key, metadata) do
-            {:error, :no_activo} ->
-              # El proceso finalizó justo durante la llamada -> Two-Step Fallback
-              fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key)
+      pedido = %{
+        vuelo_id: vuelo_id,
+        usuario_id: usuario_id,
+        seleccion: tipo_asiento,
+        clave: idempotency_key || metadata.compra_id,
+        metadata: metadata
+      }
 
-            resultado ->
-              resultado
-          end
+      resultado =
+        case donde_esta(vuelo_id) do
+          {:ok, pid} -> pedir_compra(pid, pedido, @reintentos_compra)
+          :error -> {:error, :no_activo}
+        end
 
-        :error ->
-          # No existe proceso vivo -> Two-Step Fallback hacia ETS
-          fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key)
+      case resultado do
+        {:error, :no_activo} ->
+          fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, :no_activo)
+
+        {:error, :sin_replicas} ->
+          fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, :no_disponible)
+
+        otro ->
+          otro
       end
     else
       {:error, :parametros_invalidos}
@@ -137,18 +258,18 @@ defmodule LevantarVuelo.Vuelo do
   defdelegate detalle_solicitado(seleccion), to: Core
 
   @doc """
-  Consulta el estado de un vuelo con Two-Step Fallback:
-  1. Si vive en memoria activa, retorna `{:ok, :memoria_activa, estado}`.
+  Consulta el estado de un vuelo:
+  1. Si tiene réplicas vivas, retorna `{:ok, :memoria_activa, estado}` (preferentemente el de la
+     líder, que es la réplica más al día).
   2. Si finalizó, retorna `{:ok, :historico_ets, historico}`.
   3. Si no existe, retorna `{:error, :vuelo_no_encontrado}`.
   """
   def obtener(vuelo_id) do
     case donde_esta(vuelo_id) do
       {:ok, pid} ->
-        try do
-          {:ok, :memoria_activa, estado(pid)}
-        catch
-          _, _ -> buscar_en_historico(vuelo_id)
+        case estado_mas_reciente(pid) do
+          {:ok, core} -> {:ok, :memoria_activa, core}
+          :error -> buscar_en_historico(vuelo_id)
         end
 
       :error ->
@@ -157,15 +278,19 @@ defmodule LevantarVuelo.Vuelo do
   end
 
   @doc """
-  Retorna el catálogo unificado de vuelos activos en RAM e históricos en ETS.
-  Acepta un mapa de filtros opcionales: origen, destino, estado, min_ventana,
+  Retorna el catálogo unificado de vuelos activos e históricos.
+
+  Como cada vuelo activo tiene varias réplicas en `:vuelos_activos`, se agrupan por `id` y se
+  toma la de mayor `version` (la más al día). Se descartan los vuelos que ya están en el
+  histórico. Acepta un mapa de filtros opcionales: origen, destino, estado, min_ventana,
   min_pasillo, min_entre_asientos.
   """
   def listar(filtros \\ %{}) do
-    pids = :pg.get_members(:pg, :vuelos_activos)
+    historicos_todos = VuelosHistoricos.listar()
+    ids_historicos = MapSet.new(historicos_todos, &to_string(&1.id))
 
     activos =
-      pids
+      :pg.get_members(:pg, :vuelos_activos)
       |> Enum.map(fn pid ->
         try do
           estado(pid)
@@ -174,11 +299,12 @@ defmodule LevantarVuelo.Vuelo do
         end
       end)
       |> Enum.reject(&is_nil/1)
+      |> Enum.group_by(& &1.id)
+      |> Enum.map(fn {_id, replicas} -> Enum.max_by(replicas, & &1.version) end)
+      |> Enum.reject(&MapSet.member?(ids_historicos, to_string(&1.id)))
       |> Enum.filter(&aplicar_filtros(&1, filtros))
 
-    historicos =
-      VuelosHistoricos.listar()
-      |> Enum.filter(&aplicar_filtros(&1, filtros))
+    historicos = Enum.filter(historicos_todos, &aplicar_filtros(&1, filtros))
 
     %{
       vuelos_activos: activos,
@@ -191,7 +317,9 @@ defmodule LevantarVuelo.Vuelo do
   defp aplicar_filtros(vuelo, filtros) do
     disponibles = Map.get(vuelo, :disponibles) || %{}
 
-    cumple_campo?(filtros[:origen], Map.get(vuelo, :origen)) and
+    cumple_codigo?(filtros[:aerolinea], Map.get(vuelo, :aerolinea)) and
+      cumple_codigo?(filtros[:numero_vuelo], Map.get(vuelo, :numero_vuelo)) and
+      cumple_campo?(filtros[:origen], Map.get(vuelo, :origen)) and
       cumple_campo?(filtros[:destino], Map.get(vuelo, :destino)) and
       cumple_campo?(filtros[:estado], to_string(Map.get(vuelo, :estado))) and
       cumple_minimo?(filtros[:min_ventana], Map.get(disponibles, :ventana, 0)) and
@@ -201,6 +329,11 @@ defmodule LevantarVuelo.Vuelo do
 
   defp cumple_campo?(nil, _), do: true
   defp cumple_campo?(esperado, valor), do: valor == esperado
+
+  # Aerolínea y número se comparan como en la clave del vuelo (ver `id_para/3`)
+  defp cumple_codigo?(nil, _), do: true
+  defp cumple_codigo?(_esperado, nil), do: false
+  defp cumple_codigo?(esperado, valor), do: normalizar(valor) == normalizar(esperado)
 
   defp cumple_minimo?(nil, _), do: true
   defp cumple_minimo?(minimo, disponible), do: disponible >= minimo
@@ -250,54 +383,95 @@ defmodule LevantarVuelo.Vuelo do
   end
 
   # ============================================================================
-  # 2. API Cliente del Proceso Actor (GenServer)
+  # 2. API Cliente de una réplica
   # ============================================================================
 
   @doc """
-  Inicia el actor de un vuelo supervisado.
+  Inicia una réplica de un vuelo.
+
+  `attrs` lleva los datos del vuelo y, cuando la réplica forma parte de un grupo, `:replica`
+  (su identificador `{nodo, número}`) y `:peers` (todas las réplicas del grupo). Sin `:peers`,
+  la réplica forma un grupo de una sola y arranca como nueva (útil para tests y uso directo).
+
+  Si ya hay una réplica viva con el mismo identificador, devuelve `:ignore`.
   """
   def start_link(attrs) do
-    # Registro único por ID: un segundo actor para el mismo vuelo falla con :already_started
-    opts =
-      case attrs[:id] || attrs["id"] do
-        nil -> []
-        id -> [name: {:via, Registry, {LevantarVuelo.VuelosRegistry, to_string(id)}}]
-      end
+    clave = {id_de(attrs), replica_de(attrs)}
 
-    GenServer.start_link(__MODULE__, attrs, opts)
+    if replica_viva?(clave) do
+      :ignore
+    else
+      GenServer.start_link(__MODULE__, attrs,
+        name: {:via, Registry, {LevantarVuelo.VuelosRegistry, clave}}
+      )
+    end
+  end
+
+  # Cuando el supervisor reinicia una réplica que acaba de morir, el Registry puede tener todavía
+  # su pid: se entera de la salida en paralelo con el supervisor. Ese registro no es una réplica
+  # viva, y devolver :ignore haría que el supervisor la descarte en lugar de reiniciarla. Se
+  # espera a que el Registry lo borre, unos pocos milisegundos como mucho. El Registry es local,
+  # así que el pid también lo es y Process.alive?/1 vale.
+  defp replica_viva?(clave, intentos \\ 100) do
+    case Registry.lookup(LevantarVuelo.VuelosRegistry, clave) do
+      [] ->
+        false
+
+      [{pid, _}] ->
+        cond do
+          Process.alive?(pid) ->
+            true
+
+          intentos > 0 ->
+            Process.sleep(1)
+            replica_viva?(clave, intentos - 1)
+
+          true ->
+            false
+        end
+    end
   end
 
   @doc """
-  Devuelve el estado actual del vuelo en memoria RAM.
+  Devuelve el estado (`Core`) de esta réplica.
   """
   def estado(vuelo) do
     GenServer.call(vuelo, :estado)
   end
 
   @doc """
-  Ejecuta una compra atómica sobre el vuelo: un asiento del tipo indicado,
-  o varios si se pasa un mapa `%{tipo => cantidad}`.
-  Si el proceso finalizó ordenadamente o ya no existe, retorna `{:error, :no_activo}`.
-  Si no responde (timeout, caída del actor o de su nodo), retorna `{:error, :no_disponible}`.
+  Compra sobre la réplica `vuelo` (o, si es seguidora, sobre su líder): un asiento del tipo
+  indicado, o varios si se pasa un mapa `%{tipo => cantidad}`.
+
+  Si la réplica finalizó ordenadamente o ya no existe, retorna `{:error, :no_activo}`.
+  Si no hay líder disponible después de los reintentos, retorna `{:error, :no_disponible}`.
   """
   def reservar(vuelo, usuario_id, tipo_asiento \\ nil, idempotency_key \\ nil, metadata \\ %{}) do
-    try do
-      GenServer.call(vuelo, {:reservar, usuario_id, tipo_asiento, idempotency_key, metadata})
-    catch
-      :exit, {:noproc, _} ->
-        {:error, :no_activo}
+    metadata =
+      metadata
+      |> Map.put_new(
+        :compra_id,
+        idempotency_key || "compra_#{System.unique_integer([:positive])}"
+      )
+      |> Map.put_new(:timestamp, System.system_time(:millisecond))
 
-      :exit, {:normal, _} ->
-        {:error, :no_activo}
+    pedido = %{
+      vuelo_id: nil,
+      usuario_id: usuario_id,
+      seleccion: tipo_asiento,
+      clave: idempotency_key || metadata.compra_id,
+      metadata: metadata
+    }
 
-      :exit, _ ->
-        {:error, :no_disponible}
+    case pedir_compra(vuelo, pedido, @reintentos_compra) do
+      {:error, :sin_replicas} -> {:error, :no_disponible}
+      otro -> otro
     end
   end
 
   @doc """
-  Location Transparency: Localiza el PID del proceso de un vuelo en el clúster a través de :pg.
-  Retorna {:ok, pid} o :error.
+  Localiza una réplica viva del vuelo en el clúster a través de :pg.
+  Retorna `{:ok, pid}` o `:error`.
   """
   def donde_esta(vuelo_id) do
     case :pg.get_members(:pg, {:vuelo, to_string(vuelo_id)}) do
@@ -307,60 +481,56 @@ defmodule LevantarVuelo.Vuelo do
   end
 
   # ============================================================================
-  # 3. Callbacks del GenServer
+  # 3. Callbacks del GenServer (una réplica)
   # ============================================================================
 
   @impl true
   def init(attrs) do
-    # El core puro asume que los IDs ya fueron inyectados desde la frontera
-    core_inicial = Core.new(attrs)
-    instancia = attrs[:instancia]
-    ahora = System.system_time(:millisecond)
+    core = Core.new(attrs)
 
-    tiempo_oferta_ms =
-      attrs[:tiempo_oferta_ms] ||
-        attrs["tiempo_oferta_ms"] ||
-        attrs[:tiempo_oferta] ||
-        attrs["tiempo_oferta"]
+    # Guardia: si el vuelo ya cerró (por ejemplo, la réplica se reinicia tarde), no arranca
+    case VuelosHistoricos.obtener(core.id) do
+      {:ok, _historico} ->
+        :ignore
 
-    # Si es un reinicio tras una falla, retoma el último estado respaldado (inventario, compras
-    # y vencimiento original) en lugar de volver al estado de publicación.
-    {core, vence_en} =
-      case VuelosRespaldo.obtener(core_inicial.id, instancia) do
-        {:ok, core_respaldado, vence_en_respaldado} ->
-          {core_respaldado, vence_en_respaldado}
+      :error ->
+        replica = replica_de(attrs)
+        individual? = is_nil(attrs[:peers])
+        peers = attrs[:peers] || [replica]
 
-        :error ->
-          vence_en =
-            if is_integer(tiempo_oferta_ms) and tiempo_oferta_ms > 0,
-              do: ahora + tiempo_oferta_ms,
-              else: nil
+        {raft, efectos} = Raft.new(replica, peers)
 
-          {core_inicial, vence_en}
-      end
+        :pg.join(:pg, :vuelos_activos, self())
+        :pg.join(:pg, {:vuelo, core.id}, self())
+        :pg.join(:pg, {:vuelo, core.id, replica}, self())
 
-    # Inscribe su PID en los grupos distribuidos de :pg
-    :pg.join(:pg, :vuelos_activos, self())
-    :pg.join(:pg, {:vuelo, to_string(core.id)}, self())
+        state = %{
+          id: core.id,
+          replica: replica,
+          raft: raft,
+          core: core,
+          attrs: attrs,
+          vence_en: vence_en_de(attrs),
+          pendientes: %{},
+          aplicado_hasta: 0,
+          timers: %{eleccion: nil, heartbeat: nil, expiracion: nil},
+          notificar_listo: nil,
+          ausentes: %{},
+          cerrado?: false
+        }
 
-    # Temporizador monotónico de expiración (por el tiempo que resta de la oferta)
-    timer_ref =
-      if vence_en do
-        Process.send_after(self(), :timeout_expiracion, max(vence_en - ahora, 0))
-      else
-        nil
-      end
+        state = ejecutar_efectos(state, efectos)
 
-    state = %{
-      core: core,
-      timer_ref: timer_ref,
-      tiempo_oferta_ms: tiempo_oferta_ms,
-      instancia: instancia,
-      vence_en: vence_en
-    }
+        if individual? do
+          # Grupo de una sola réplica creada directamente: es nueva y se postula enseguida
+          GenServer.cast(self(), {:arranque_inicial, true, nil})
+        else
+          # Handshake de startup: si es un reinicio, la líder le manda todo el log
+          anunciar_arranque(state)
+        end
 
-    respaldar(state)
-    {:ok, state}
+        {:ok, state}
+    end
   end
 
   @impl true
@@ -368,55 +538,340 @@ defmodule LevantarVuelo.Vuelo do
     {:reply, state.core, state}
   end
 
-  def handle_call({:reservar, usuario_id, tipo_asiento, idempotency_key, metadata}, _from, state) do
-    case Core.comprar_asientos(state.core, usuario_id, tipo_asiento, idempotency_key, metadata) do
-      {:ok, compra, %Core{estado: :agotado} = nuevo_core} ->
-        # El vuelo agotó todos sus asientos: vuelco al histórico y broadcast
-        cancelar_timer(state.timer_ref)
-        VuelosHistoricos.guardar(nuevo_core)
-        VuelosRespaldo.borrar(nuevo_core.id)
-        ahora = System.system_time(:millisecond)
-        emitir_broadcast({:vuelo_agotado, Map.put(nuevo_core, :cerrado_en, ahora)})
+  def handle_call(:estado_lider, _from, state) do
+    if Raft.leader?(state.raft) do
+      {:reply, {:ok, state.core}, state}
+    else
+      {:reply, {:redirect, state.id, state.raft.leader_id, state.core}, state}
+    end
+  end
 
-        # Responde al cliente y termina ordenadamente (Graceful exit)
-        {:stop, :normal, {:ok, compra}, %{state | core: nuevo_core, timer_ref: nil}}
+  def handle_call({:reservar, usuario_id, seleccion, clave, metadata}, from, state) do
+    cond do
+      not Raft.leader?(state.raft) ->
+        {:reply, {:redirect, state.id, state.raft.leader_id}, state}
 
-      {:ok, compra, nuevo_core} ->
-        # Compra exitosa y quedan asientos disponibles
-        nuevo_state = %{state | core: nuevo_core}
-        respaldar(nuevo_state)
-        {:reply, {:ok, compra}, nuevo_state}
+      # Validación de forma antes de anotar en el log: lo que entra al log lo aplican todas
+      # las réplicas, así que nunca puede ser algo que haga fallar a Core.
+      not texto?(usuario_id) ->
+        {:reply, {:error, :parametros_invalidos}, state}
 
-      {:error, motivo, nuevo_core} ->
-        {:reply, {:error, motivo}, %{state | core: nuevo_core}}
+      match?({:error, _}, Core.normalizar_seleccion(seleccion)) ->
+        {:error, motivo} = Core.normalizar_seleccion(seleccion)
+        {:reply, {:error, motivo}, state}
+
+      true ->
+        comando = {:reservar, usuario_id, seleccion, clave, metadata}
+        {:ok, indice, raft, efectos} = Raft.propose(state.raft, comando)
+        state = %{state | pendientes: Map.put(state.pendientes, indice, from)}
+        procesar(state, {raft, efectos})
     end
   end
 
   @impl true
-  def handle_info(:timeout_expiracion, state) do
-    {:ok, core_expirado} = Core.expirar(state.core)
+  def handle_cast({:raft_rpc, rpc}, state) do
+    procesar(state, Raft.handle_rpc(state.raft, rpc))
+  end
 
-    VuelosHistoricos.guardar(core_expirado)
-    VuelosRespaldo.borrar(core_expirado.id)
-    ahora = System.system_time(:millisecond)
-    emitir_broadcast({:vuelo_expirado, Map.put(core_expirado, :cerrado_en, ahora)})
-
-    {:stop, :normal, %{state | core: core_expirado, timer_ref: nil}}
+  def handle_cast({:arranque_inicial, postularse?, notificar}, state) do
+    state = %{state | notificar_listo: notificar}
+    procesar(state, Raft.handle_arranque_inicial(state.raft, postularse?))
   end
 
   @impl true
-  def terminate(_reason, _state) do
-    # :pg utiliza monitores Erlang internos y desinscribe automáticamente los PIDs terminados.
-    # El snapshot final ya fue persistido en VuelosHistoricos antes de retornar {:stop, :normal}.
-    :ok
+  def handle_info({:timer, tipo, token}, state) do
+    case state.timers[tipo] do
+      {_ref, ^token} -> manejar_timer(tipo, %{state | timers: Map.put(state.timers, tipo, nil)})
+      _ -> {:noreply, state}
+    end
+  end
+
+  def handle_info(:revisar_vencimiento, state) do
+    if Raft.leader?(state.raft), do: revisar_vencimiento(state), else: {:noreply, state}
+  end
+
+  def handle_info(:vuelo_cerrado_en_historico, state) do
+    # El vuelo ya está en el histórico (lo cerró otra réplica): esta réplica sobra
+    {:stop, :normal, cancelar_timers(state)}
+  end
+
+  def handle_info(_mensaje, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, _state), do: :ok
+
+  # ============================================================================
+  # 4. Ejecución de efectos de Raft
+  # ============================================================================
+
+  defp procesar(state, {raft, efectos}) do
+    if state.raft.role != raft.role do
+      Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Cambio de rol: #{state.raft.role} -> #{raft.role} (term: #{raft.current_term})")
+    end
+
+    if state.raft.recovering and not raft.recovering do
+      Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Catch-up completo: réplica sincronizada hasta commit index #{raft.commit_index} (recovering=false)")
+    end
+
+    state = ejecutar_efectos(%{state | raft: raft}, efectos)
+
+    if state.cerrado?,
+      do: {:stop, :normal, state},
+      else: {:noreply, state}
+  end
+
+  defp ejecutar_efectos(state, efectos), do: Enum.reduce(efectos, state, &ejecutar_efecto/2)
+
+  defp ejecutar_efecto({:cast, peer, rpc}, state), do: enviar_a_replica(state, peer, rpc)
+
+  defp ejecutar_efecto(:reset_election_timer, state) do
+    minimo = raft_config(:election_min_ms)
+    maximo = raft_config(:election_max_ms)
+    programar(state, :eleccion, minimo + :rand.uniform(max(maximo - minimo, 1)))
+  end
+
+  defp ejecutar_efecto(:short_election_timer, state),
+    do: programar(state, :eleccion, raft_config(:election_short_ms))
+
+  defp ejecutar_efecto(:start_heartbeat_timer, state),
+    do: programar(state, :heartbeat, raft_config(:heartbeat_ms))
+
+  defp ejecutar_efecto(:stop_heartbeat_timer, state), do: cancelar(state, :heartbeat)
+
+  defp ejecutar_efecto(:became_leader, state) do
+    Logger.info("[Raft] Vuelo #{state.id} [#{node()}] ¡ASUMIÓ COMO LÍDER! (term: #{state.raft.current_term})")
+    # Se revisa al terminar de procesar el evento actual, para no proponer en medio de otros efectos
+    send(self(), :revisar_vencimiento)
+    state
+  end
+
+  defp ejecutar_efecto(:lost_leadership, state) do
+    Logger.warning("[Raft] Vuelo #{state.id} [#{node()}] PERDIÓ EL LIDERAZGO (pérdida de quórum o término superado)")
+    # Nadie queda colgado: quien esperaba reintenta contra la nueva líder con la misma clave
+    for {_indice, from} <- state.pendientes, do: GenServer.reply(from, {:error, :no_disponible})
+    cancelar(%{state | pendientes: %{}}, :expiracion)
+  end
+
+  defp ejecutar_efecto({:committed, entradas}, state) do
+    entradas
+    |> Enum.filter(&(&1.index > state.aplicado_hasta))
+    |> Enum.reduce(state, &aplicar_entrada/2)
+  end
+
+  defp ejecutar_efecto(_otro, state), do: state
+
+  # ============================================================================
+  # 5. Aplicación de entradas confirmadas (igual en todas las réplicas)
+  # ============================================================================
+
+  defp aplicar_entrada(entrada, state) do
+    state = %{state | aplicado_hasta: entrada.index}
+
+    case entrada.command do
+      :no_op ->
+        Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Entrada :no_op comprometida en log (líder establecido en term #{state.raft.current_term})")
+        # El :no_op confirmado indica que el grupo tiene líder y mayoría: el vuelo está listo
+        if state.notificar_listo, do: send(state.notificar_listo, {:vuelo_listo, state.id})
+        %{state | notificar_listo: nil}
+
+      {:reservar, usuario_id, seleccion, clave, metadata} ->
+        {resultado, core} = aplicar_compra(state, usuario_id, seleccion, clave, metadata)
+
+        case resultado do
+          {:ok, compra} ->
+            Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Compra confirmada [log_idx=#{entrada.index}]: #{usuario_id} compró #{inspect(compra.asientos)} (disponibles: #{inspect(core.disponibles)})")
+
+          {:error, motivo} ->
+            Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Compra rechazada [log_idx=#{entrada.index}]: #{inspect(motivo)} para #{usuario_id}")
+        end
+
+        state =
+          if core.estado == :agotado and not state.cerrado?,
+            do: cerrar(%{state | core: core}, :vuelo_agotado, metadata.timestamp),
+            else: %{state | core: core}
+
+        responder(state, entrada.index, resultado)
+
+      {:expirar, cerrado_en} ->
+        if state.cerrado? or state.core.estado != :activo do
+          state
+        else
+          Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Oferta expirada por tiempo")
+          {:ok, core_expirado} = Core.expirar(state.core)
+          cerrar(%{state | core: core_expirado}, :vuelo_expirado, cerrado_en)
+        end
+
+      _desconocido ->
+        state
+    end
+  end
+
+  defp aplicar_compra(state, usuario_id, seleccion, clave, metadata) do
+    core = state.core
+
+    # Un reintento de una compra ya registrada responde la original aunque la oferta haya
+    # vencido; una compra nueva posterior a vence_en se rechaza, igual en todas las réplicas.
+    case Core.compra_idempotente(core.idempotencias, clave, usuario_id, seleccion) do
+      {:ok, compra} ->
+        {{:ok, compra}, core}
+
+      :conflicto ->
+        {{:error, :idempotency_key_en_conflicto}, core}
+
+      :nueva ->
+        if state.vence_en && metadata.timestamp >= state.vence_en do
+          {{:error, :vuelo_expirado}, core}
+        else
+          case Core.comprar_asientos(core, usuario_id, seleccion, clave, metadata) do
+            {:ok, compra, nuevo_core} -> {{:ok, compra}, nuevo_core}
+            {:error, motivo, nuevo_core} -> {{:error, motivo}, nuevo_core}
+          end
+        end
+    end
+  end
+
+  defp responder(state, indice, resultado) do
+    case Map.pop(state.pendientes, indice) do
+      {nil, _} ->
+        state
+
+      {from, pendientes} ->
+        GenServer.reply(from, resultado)
+        %{state | pendientes: pendientes}
+    end
+  end
+
+  # Cierre: cada réplica que aplica la entrada de cierre guarda el histórico y emite el evento
+  # con el mismo cerrado_en (tomado del log). Las notificaciones se deduplican por id.
+  defp cerrar(state, evento, cerrado_en) do
+    Logger.info("[Raft] Vuelo #{state.id} [#{node()}] CERRADO (#{evento}). Guardando histórico y finalizando réplica.")
+    VuelosHistoricos.guardar(state.core)
+    emitir_broadcast({evento, Map.put(state.core, :cerrado_en, cerrado_en)})
+
+    # La líder manda un último AppendEntries con el commit final para que las seguidoras
+    # apliquen el cierre sin esperar a su timer de elección.
+    state =
+      if Raft.leader?(state.raft) do
+        {_raft, efectos} = Raft.handle_heartbeat_timeout(state.raft)
+
+        Enum.reduce(efectos, state, fn
+          {:cast, peer, rpc}, acc -> enviar_a_replica(acc, peer, rpc)
+          _otro, acc -> acc
+        end)
+      else
+        state
+      end
+
+    %{cancelar_timers(state) | cerrado?: true}
   end
 
   # ============================================================================
-  # 4. Helpers privados
+  # 6. Timers, vencimiento y red
   # ============================================================================
 
-  defp cancelar_timer(nil), do: :ok
-  defp cancelar_timer(ref), do: Process.cancel_timer(ref)
+  defp manejar_timer(:eleccion, state) do
+    # Guardia anti-zombies: si el vuelo ya cerró mientras esta réplica estaba aislada, termina
+    case VuelosHistoricos.obtener(state.id) do
+      {:ok, _} -> {:stop, :normal, cancelar_timers(state)}
+      :error -> procesar(state, Raft.handle_election_timeout(state.raft))
+    end
+  end
+
+  defp manejar_timer(:heartbeat, state),
+    do: procesar(state, Raft.handle_heartbeat_timeout(state.raft))
+
+  defp manejar_timer(:expiracion, state) do
+    if Raft.leader?(state.raft), do: proponer_expiracion(state), else: {:noreply, state}
+  end
+
+  # Solo la líder tiene el timer de vencimiento. Al asumir, lo programa por el tiempo que resta
+  # o, si ya pasó (la líder anterior cayó justo antes), propone :expirar de inmediato.
+  defp revisar_vencimiento(%{vence_en: nil} = state), do: {:noreply, state}
+
+  defp revisar_vencimiento(state) do
+    restante = state.vence_en - System.system_time(:millisecond)
+
+    if restante <= 0,
+      do: proponer_expiracion(state),
+      else: {:noreply, programar(state, :expiracion, restante)}
+  end
+
+  defp proponer_expiracion(state) do
+    case Raft.propose(state.raft, {:expirar, System.system_time(:millisecond)}) do
+      {:ok, _indice, raft, efectos} -> procesar(state, {raft, efectos})
+      {:error, _no_lider} -> {:noreply, state}
+    end
+  end
+
+  defp programar(state, tipo, ms) do
+    state = cancelar(state, tipo)
+    token = make_ref()
+    ref = Process.send_after(self(), {:timer, tipo, token}, ms)
+    %{state | timers: Map.put(state.timers, tipo, {ref, token})}
+  end
+
+  defp cancelar(state, tipo) do
+    case state.timers[tipo] do
+      {ref, _token} -> Process.cancel_timer(ref)
+      nil -> :ok
+    end
+
+    %{state | timers: Map.put(state.timers, tipo, nil)}
+  end
+
+  defp cancelar_timers(state) do
+    state |> cancelar(:eleccion) |> cancelar(:heartbeat) |> cancelar(:expiracion)
+  end
+
+  # Localiza la réplica destino en :pg y le manda el RPC por GenServer.cast. Si es la líder y la
+  # réplica de otro nodo conectado falta hace rato (el nodo se cayó y volvió vacío), la recrea.
+  defp enviar_a_replica(state, peer, rpc) do
+    case :pg.get_members(:pg, {:vuelo, state.id, peer}) do
+      [pid | _] ->
+        GenServer.cast(pid, {:raft_rpc, rpc})
+        %{state | ausentes: Map.delete(state.ausentes, peer)}
+
+      [] ->
+        recrear_si_corresponde(state, peer)
+    end
+  end
+
+  defp recrear_si_corresponde(state, {nodo, _numero} = peer) do
+    ahora = System.monotonic_time(:millisecond)
+    ausente_desde = Map.get(state.ausentes, peer, ahora)
+
+    cond do
+      not Raft.leader?(state.raft) or nodo == node() or nodo not in Node.list() ->
+        state
+
+      ahora - ausente_desde >= @recrear_replica_tras_ms ->
+        # Nace en recovering (sin :arranque_inicial) y se pone al día con la líder
+        Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Recreando réplica faltante en nodo #{inspect(nodo)}...")
+
+        :erpc.cast(nodo, VuelosSupervisor, :iniciar_replica, [
+          Map.put(state.attrs, :replica, peer)
+        ])
+
+        %{state | ausentes: Map.put(state.ausentes, peer, ahora)}
+
+      true ->
+        %{state | ausentes: Map.put(state.ausentes, peer, ausente_desde)}
+    end
+  end
+
+  defp recrear_si_corresponde(state, _peer), do: state
+
+  defp anunciar_arranque(state) do
+    if state.raft.recovering do
+      Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Réplica #{inspect(state.replica)} inició en recovering: true. Notificando para catch-up...")
+    end
+
+    handshake = %{type: :startup_handshake, from: state.replica}
+
+    state.raft.peers
+    |> List.delete(state.replica)
+    |> Enum.reduce(state, &enviar_a_replica(&2, &1, handshake))
+  end
 
   defp emitir_broadcast(evento) do
     # Se emite al grupo distribuido :cluster_eventos de :pg
@@ -425,7 +880,139 @@ defmodule LevantarVuelo.Vuelo do
     :ok
   end
 
-  defp fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key) do
+  # ============================================================================
+  # 7. Helpers de la fachada
+  # ============================================================================
+
+  # Pide la compra a una réplica, siguiendo redirecciones hasta la líder y reintentando con
+  # espera creciente mientras no haya líder. `pedido.vuelo_id` puede ser nil si solo se conoce
+  # el pid (uso directo de reservar/5); se completa con la primera redirección.
+  defp pedir_compra(destino, pedido, restantes) do
+    mensaje =
+      {:reservar, pedido.usuario_id, pedido.seleccion, pedido.clave, pedido.metadata}
+
+    case llamar(destino, mensaje) do
+      {:redirect, vuelo_id, lider} ->
+        pedido = %{pedido | vuelo_id: vuelo_id}
+
+        case pid_de_replica(vuelo_id, lider) do
+          {:ok, pid_lider} when restantes > 0 ->
+            Logger.info("[Raft] Redirigiendo compra de #{pedido.usuario_id} hacia el líder en #{inspect(lider)}...")
+            pedir_compra(pid_lider, pedido, restantes - 1)
+
+          _sin_lider ->
+            Logger.info("[Raft] Redirección hacia líder #{inspect(lider)}, pero aún no responde. Reintentando...")
+            reintentar_compra(destino, pedido, restantes)
+        end
+
+      {:error, :no_disponible} ->
+        reintentar_compra(destino, pedido, restantes)
+
+      :caida ->
+        reintentar_compra(destino, pedido, restantes)
+
+      :terminada ->
+        # La réplica terminó ordenadamente (vuelo cerrado) o ya no existe: si quedan otras
+        # réplicas se les pregunta; si no, se resuelve contra el histórico.
+        case pedido.vuelo_id && donde_esta(pedido.vuelo_id) do
+          {:ok, otra} when otra != destino and restantes > 0 ->
+            pedir_compra(otra, pedido, restantes - 1)
+
+          _ ->
+            {:error, :no_activo}
+        end
+
+      resultado ->
+        resultado
+    end
+  end
+
+  defp reintentar_compra(_destino, _pedido, restantes) when restantes <= 0,
+    do: {:error, :no_disponible}
+
+  defp reintentar_compra(destino, pedido, restantes) do
+    Process.sleep(@espera_inicial_ms * Integer.pow(2, @reintentos_compra - restantes))
+
+    siguiente =
+      cond do
+        pedido.vuelo_id -> donde_esta(pedido.vuelo_id)
+        is_pid(destino) and Process.alive?(destino) -> {:ok, destino}
+        true -> :error
+      end
+
+    case siguiente do
+      {:ok, pid} -> pedir_compra(pid, pedido, restantes - 1)
+      :error -> {:error, :sin_replicas}
+    end
+  end
+
+  defp llamar(destino, mensaje) do
+    GenServer.call(destino, mensaje)
+  catch
+    :exit, {:noproc, _} -> :terminada
+    :exit, {:normal, _} -> :terminada
+    :exit, {{:shutdown, _}, _} -> :terminada
+    :exit, {:shutdown, _} -> :terminada
+    :exit, _ -> :caida
+  end
+
+  defp pid_de_replica(_vuelo_id, nil), do: :error
+
+  defp pid_de_replica(vuelo_id, replica) do
+    case :pg.get_members(:pg, {:vuelo, to_string(vuelo_id), replica}) do
+      [pid | _] -> {:ok, pid}
+      [] -> :error
+    end
+  end
+
+  # Estado de la líder si se la puede ubicar; si no, el de la réplica consultada
+  defp estado_mas_reciente(pid) do
+    case llamar(pid, :estado_lider) do
+      {:ok, core} ->
+        {:ok, core}
+
+      {:redirect, vuelo_id, lider, core} ->
+        with {:ok, pid_lider} <- pid_de_replica(vuelo_id, lider),
+             %Core{} = core_lider <- llamar(pid_lider, :estado) do
+          {:ok, core_lider}
+        else
+          _ -> {:ok, core}
+        end
+
+      _caida ->
+        :error
+    end
+  end
+
+  defp esperar_lider(id, [{_peer, pid_local} | _]) do
+    ref = Process.monitor(pid_local)
+
+    receive do
+      {:vuelo_listo, ^id} ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      {:DOWN, ^ref, :process, _pid, :normal} ->
+        # Una oferta muy corta pudo cerrar antes de avisar: alcanza con que esté en el histórico
+        if match?({:ok, _}, VuelosHistoricos.obtener(id)),
+          do: :ok,
+          else: {:error, :no_disponible}
+
+      {:DOWN, ^ref, :process, _pid, _motivo} ->
+        {:error, :no_disponible}
+    after
+      raft_config(:publicar_timeout_ms) ->
+        Process.demonitor(ref, [:flush])
+        {:error, :no_disponible}
+    end
+  end
+
+  defp detener_replicas(replicas) do
+    for {_peer, pid} <- replicas, do: Process.exit(pid, :shutdown)
+    :ok
+  end
+
+  defp fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, si_no_existe) do
     case VuelosHistoricos.obtener(vuelo_id) do
       {:ok, historico} ->
         idempotencias = Map.get(historico, :idempotencias, %{})
@@ -437,17 +1024,34 @@ defmodule LevantarVuelo.Vuelo do
           :nueva -> {:error, :vuelo_finalizado, historico[:estado] || historico["estado"]}
         end
 
+      :error when si_no_existe == :no_disponible ->
+        # El vuelo existía (alguna réplica respondió) pero no queda ninguna disponible
+        {:error, :no_disponible}
+
       :error ->
-        # Sin actor ni histórico, pero con respaldo: el vuelo sigue abierto y su actor se está
-        # reiniciando. No es un vuelo inexistente; quien compra puede reintentar.
-        if VuelosRespaldo.existe?(vuelo_id),
-          do: {:error, :no_disponible},
-          else: {:error, :vuelo_no_encontrado}
+        {:error, :vuelo_no_encontrado}
     end
   end
 
-  defp respaldar(state) do
-    VuelosRespaldo.guardar(state.core.id, state.instancia, state.core, state.vence_en)
+  defp id_de(attrs), do: to_string(attrs[:id] || attrs["id"])
+
+  defp replica_de(attrs), do: attrs[:replica] || {node(), 1}
+
+  defp vence_en_de(attrs) do
+    tiempo_oferta_ms =
+      attrs[:tiempo_oferta_ms] || attrs["tiempo_oferta_ms"] || attrs[:tiempo_oferta] ||
+        attrs["tiempo_oferta"]
+
+    cond do
+      is_integer(attrs[:vence_en]) ->
+        attrs[:vence_en]
+
+      is_integer(tiempo_oferta_ms) and tiempo_oferta_ms > 0 ->
+        System.system_time(:millisecond) + tiempo_oferta_ms
+
+      true ->
+        nil
+    end
   end
 
   defp texto?(valor), do: is_binary(valor) and valor != ""
@@ -480,9 +1084,5 @@ defmodule LevantarVuelo.Vuelo do
       :error ->
         {:error, :vuelo_no_encontrado}
     end
-  end
-
-  defp generar_id do
-    "VUE-" <> (:crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower))
   end
 end

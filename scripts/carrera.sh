@@ -103,8 +103,8 @@ if ! servidor_responde; then
 fi
 
 # --- 2. Compradores ---
-VUELO_ID="carrera-$ESCENARIO-$(date +%s)"
-echo "Escenario '$ESCENARIO': vuelo $VUELO_ID con cupo $ASIENTOS y oferta de $OFERTA_MS ms"
+NUMERO_VUELO="CARRERA-$ESCENARIO-$(date +%s)"
+echo "Escenario '$ESCENARIO': vuelo $NUMERO_VUELO con cupo $ASIENTOS y oferta de $OFERTA_MS ms"
 
 for comprador in "${COMPRADORES[@]}"; do
   read -r nombre pedido <<< "$comprador"
@@ -113,7 +113,7 @@ for comprador in "${COMPRADORES[@]}"; do
   if [ "$VENTANAS" -eq 1 ]; then
     {
       echo "cd '$RAIZ'"
-      echo "bash scripts/carrera_comprador.sh '$nombre' '$VUELO_ID' '$pedido' '$HOST'"
+      echo "bash scripts/carrera_comprador.sh '$nombre' '$NUMERO_VUELO' '$pedido' '$HOST'"
       if [ "$CERRAR" -eq 1 ]; then
         echo "sleep 4"
       else
@@ -123,7 +123,7 @@ for comprador in "${COMPRADORES[@]}"; do
     } > "$TMP_DIR/comprador_$nombre.sh"
     abrir_ventana "Comprador $nombre" "$TMP_DIR/comprador_$nombre.sh"
   else
-    bash "$RAIZ/scripts/carrera_comprador.sh" "$nombre" "$VUELO_ID" "$pedido" "$HOST" &
+    bash "$RAIZ/scripts/carrera_comprador.sh" "$nombre" "$NUMERO_VUELO" "$pedido" "$HOST" &
   fi
 done
 
@@ -131,7 +131,7 @@ done
 sleep 3
 
 # --- 3. Publicar y verificar ---
-bash "$RAIZ/scripts/carrera_publicar.sh" "$VUELO_ID" "$ASIENTOS" "$OFERTA_MS" "$HOST"
+bash "$RAIZ/scripts/carrera_publicar.sh" "$NUMERO_VUELO" "$ASIENTOS" "$OFERTA_MS" "$HOST"
 resultado=$?
 
 if [ "$VENTANAS" -eq 0 ]; then wait; fi

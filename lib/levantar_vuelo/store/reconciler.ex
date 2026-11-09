@@ -20,7 +20,6 @@ defmodule LevantarVuelo.Store.Reconciler do
   alias LevantarVuelo.Store.Suscripciones
   alias LevantarVuelo.Store.Notificaciones
   alias LevantarVuelo.Store.VuelosHistoricos
-  alias LevantarVuelo.Store.VuelosRespaldo
 
   @grupo_pg :store_reconcilers
   @intervalo_defecto_ms 5_000
@@ -58,17 +57,17 @@ defmodule LevantarVuelo.Store.Reconciler do
     %{
       alertas: Suscripciones.exportar_vigentes(),
       notificaciones: Notificaciones.exportar_vigentes(),
-      historicos: VuelosHistoricos.exportar_todos(),
-      respaldos: VuelosRespaldo.exportar_todos()
+      historicos: VuelosHistoricos.exportar_todos()
     }
   end
 
   @doc """
-  Aplica un snapshot completo remoto siguiendo el orden estricto de precedencia:
+  Aplica un snapshot completo remoto siguiendo el orden de precedencia:
   1. Alertas
-  2. Vuelos Históricos (Remove-Set de respaldos)
-  3. Vuelos Respaldo (filtrando los que ya están en históricos)
-  4. Notificaciones recibidas y leídas con extensión de TTL
+  2. Vuelos Históricos
+  3. Notificaciones recibidas y leídas con extensión de TTL
+
+  Los vuelos activos no viajan en el snapshot: su estado vive en las réplicas Raft.
   """
   def aplicar_snapshot(snapshot) when is_map(snapshot) do
     # 1. Alertas (G-Set)
@@ -76,17 +75,12 @@ defmodule LevantarVuelo.Store.Reconciler do
       Suscripciones.merge_registros(alertas)
     end
 
-    # 2. Vuelos Históricos (SIEMPRE antes que respaldos)
+    # 2. Vuelos Históricos
     if historicos = snapshot[:historicos] || snapshot["historicos"] do
       VuelosHistoricos.merge_registros(historicos)
     end
 
-    # 3. Vuelos Respaldo
-    if respaldos = snapshot[:respaldos] || snapshot["respaldos"] do
-      VuelosRespaldo.merge_registros(respaldos)
-    end
-
-    # 4. Notificaciones recibidas y leídas
+    # 3. Notificaciones recibidas y leídas
     if notifs = snapshot[:notificaciones] || snapshot["notificaciones"] do
       if recibidas = notifs[:recibidas] || notifs["recibidas"],
         do: Notificaciones.merge_recibidas(recibidas)
@@ -104,7 +98,8 @@ defmodule LevantarVuelo.Store.Reconciler do
 
   @impl true
   def init(_opts) do
-    intervalo = Application.get_env(:levantar_vuelo, :anti_entropy_intervalo_ms, @intervalo_defecto_ms)
+    intervalo =
+      Application.get_env(:levantar_vuelo, :anti_entropy_intervalo_ms, @intervalo_defecto_ms)
 
     # 1. Monitoreo de altas/bajas en el grupo distribuido :pg
     {ref, pids_existentes} = :pg.monitor(:pg, @grupo_pg)
@@ -159,9 +154,6 @@ defmodule LevantarVuelo.Store.Reconciler do
 
       {:vuelo_historico, tupla} ->
         VuelosHistoricos.merge_registros([tupla])
-
-      {:vuelo_respaldo, tupla} ->
-        VuelosRespaldo.merge_registros([tupla])
 
       _ ->
         :ok

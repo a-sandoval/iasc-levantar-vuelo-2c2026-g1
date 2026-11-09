@@ -2,13 +2,13 @@
 
 Registro de las decisiones tomadas en la solución y de las que siguen abiertas. Cada una indica qué se decidió, por qué y qué consecuencias tiene. El enunciado de referencia está en [enunciado.md](./enunciado.md).
 
-Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
+Estado posible de cada decisión: **Implementada**, **Parcial**, **Abierta** o **Reemplazada** (cuando otra decisión posterior la dejó sin efecto).
 
 ## Resumen
 
 | # | Decisión | Estado |
 | :-- | :--- | :--- |
-| 1 | Un proceso (actor) por vuelo activo | Implementada |
+| 1 | Un grupo de réplicas por vuelo activo | Implementada |
 | 2 | Núcleo funcional puro separado del proceso | Implementada |
 | 3 | Reserva y compra en un solo paso, de uno o varios asientos | Implementada (simplificación) |
 | 4 | Asientos como cupos por tipo, no como asientos individuales | Implementada |
@@ -18,25 +18,26 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 | 8 | Alertas guardadas, por ruta y rango de fechas | Implementada |
 | 9 | Notificaciones por Server-Sent Events con entrega diferida | Implementada |
 | 10 | Todo el estado en memoria | Implementada |
-| 11 | Consistencia fuerte para compras, eventual para alertas y notificaciones | Parcial |
+| 11 | Consistencia fuerte para compras, eventual para alertas y notificaciones | Implementada |
 | 12 | API REST como única interfaz | Implementada |
 | 13 | Localización de procesos con `:pg` y malla con `libcluster` | Parcial |
-| 14 | Respaldo del estado del vuelo para reinicios del proceso | Implementada |
+| 14 | Respaldo del estado del vuelo para reinicios del proceso | Reemplazada por la 16 |
 | 15 | Data Store AP Leaderless (CvRDTs + Anti-Entropy Gossip) | Implementada |
+| 16 | Consenso Raft propio, en memoria, para los vuelos activos | Implementada |
 
-## 1. Un proceso por vuelo activo
+## 1. Un grupo de réplicas por vuelo activo
 
-**Decisión.** Cada vuelo publicado es un `GenServer` propio (`LevantarVuelo.Vuelo`), creado bajo un `DynamicSupervisor`.
+**Decisión.** Cada vuelo publicado tiene N réplicas (`RAFT_CLUSTER_SIZE`, 3 por defecto), una por nodo. Cada réplica es un `GenServer` propio (`LevantarVuelo.Vuelo`), creado bajo el `DynamicSupervisor` de su nodo. Las réplicas forman un grupo Raft (decisión 16): una es la líder y es la única que acepta compras.
 
-**Motivo.** El recurso disputado es el cupo de un vuelo. Al procesar los mensajes de a uno, el proceso serializa las compras de ese vuelo sin locks, y dos compradores no pueden quedarse con el mismo asiento. Vuelos distintos no compiten entre sí, así que la carga se reparte entre procesos.
+**Motivo.** El recurso disputado es el cupo de un vuelo. La líder procesa los pedidos de a uno, así que serializa las compras de ese vuelo sin locks, y dos compradores no pueden quedarse con el mismo asiento. Vuelos distintos no compiten entre sí, así que la carga se reparte entre procesos y, como cada vuelo elige sus nodos al azar, también entre nodos. Las otras réplicas tienen una copia del estado para que el vuelo sobreviva a la caída de un proceso o de un nodo.
 
-**Consecuencias.** Un vuelo muy demandado tiene un único punto de entrada: su throughput es el de un proceso. Listar todos los vuelos activos implica consultar a cada proceso.
+**Consecuencias.** Un vuelo muy demandado tiene un único punto de entrada, su líder: su throughput es el de un proceso, y cada compra espera además a que la mayoría de las réplicas la tenga. Listar todos los vuelos activos implica consultar a cada réplica y quedarse con una por vuelo.
 
 ## 2. Núcleo funcional puro separado del proceso
 
 **Decisión.** Las reglas del vuelo viven en `LevantarVuelo.Vuelo.Core`, un módulo de funciones puras sobre un struct. El `GenServer` solo guarda ese struct, maneja el temporizador y produce los efectos (guardar el histórico, emitir eventos). Los datos no deterministas (identificadores, marcas de tiempo) se generan fuera del núcleo y se le pasan como parámetro.
 
-**Motivo.** Las reglas se testean sin levantar procesos. Además, una máquina de estados determinista se puede replicar entre nodos aplicando las mismas operaciones en el mismo orden.
+**Motivo.** Las reglas se testean sin levantar procesos. Además, una máquina de estados determinista se puede replicar entre nodos aplicando las mismas operaciones en el mismo orden: es lo que hace la decisión 16, donde todas las réplicas aplican sobre su `Core` las mismas entradas del log de Raft. El protocolo Raft sigue la misma idea y también es un módulo puro (`LevantarVuelo.Raft`).
 
 **Consecuencias.** Toda operación nueva del dominio tiene dos partes: la transición pura en el `Core` y su efecto en el proceso.
 
@@ -66,15 +67,21 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 ## 5. Vencimiento con temporizador activo
 
-**Decisión.** Al publicarse, el proceso del vuelo programa un mensaje a sí mismo con `Process.send_after/3` por el tiempo de oferta. Cuando llega, el vuelo se cierra como expirado.
+**Decisión.** Al publicar, se fija una sola vez el instante de vencimiento (`vence_en = publicado_en + tiempo_oferta_ms`) y viaja a todas las réplicas. Solo la líder programa un mensaje a sí misma con `Process.send_after/3` para ese instante; cuando llega, propone en el log el comando `{:expirar, cerrado_en}`, y el vuelo se cierra como expirado en todas las réplicas al aplicarlo.
 
-**Motivo.** El cierre tiene que notificarse en el momento en que ocurre. Con un vencimiento perezoso (calculado recién cuando alguien consulta), un vuelo vencido sin tráfico no avisaría a nadie. El diseño inicial del grupo contemplaba la variante perezosa; se cambió por esta razón.
+**Motivo.** El cierre tiene que notificarse en el momento en que ocurre. Con un vencimiento perezoso (calculado recién cuando alguien consulta), un vuelo vencido sin tráfico no avisaría a nadie. El diseño inicial del grupo contemplaba la variante perezosa; se cambió por esta razón. Que el vencimiento sea un comando del log, y no el reloj de cada réplica, hace que todas cierren en el mismo punto: la autoridad es el orden del log.
 
-**Consecuencias.** El temporizador vive en el proceso. Para que un reinicio no vuelva a empezar la oferta, el instante de vencimiento se guarda junto con el respaldo del estado (decisión 14).
+**Consecuencias.**
+
+- Si cambia la líder, la nueva reprograma el temporizador con lo que falta (`vence_en - ahora`) o, si ya pasó, propone `:expirar` enseguida. Un reinicio no vuelve a empezar la oferta porque `vence_en` viaja en los datos de la réplica.
+- Al aplicar una compra nueva cuyo instante (fijado al recibir el pedido) es posterior a `vence_en`, se rechaza con `vuelo_expirado`, aunque `:expirar` todavía no se haya confirmado. Un reintento de una compra ya hecha sigue devolviendo la original.
+- Mientras no hay líder (durante una elección), el vuelo no vence; vence apenas asume una nueva.
 
 ## 6. Vuelos cerrados: histórico y fin del proceso
 
-**Decisión.** Un vuelo cierra por agotamiento o por vencimiento. En ambos casos guarda una copia final de su estado en el histórico (`VuelosHistoricos`), emite un evento de cierre y el proceso termina normalmente. Las consultas y las compras buscan primero el proceso vivo y, si no existe, el histórico.
+**Decisión.** Un vuelo cierra por agotamiento o por vencimiento. Cada réplica que aplica la entrada de cierre guarda una copia final de su estado en el histórico (`VuelosHistoricos`), emite un evento de cierre con el mismo `cerrado_en` (tomado del log) y termina normalmente. Las notificaciones se deduplican por su identificador, así que el aviso no llega repetido, y si la líder se cae justo al cerrar, las otras réplicas igual lo emiten. Las consultas y las compras buscan primero una réplica viva y, si no queda ninguna, el histórico.
+
+Antes de terminar, la líder manda un último mensaje con lo confirmado para que las seguidoras cierren enseguida. Una réplica que estuvo aislada durante el cierre termina cuando le llega el histórico por replicación o, a más tardar, cuando le vence el timer de elección y lo encuentra en el histórico.
 
 **Motivo.** Un vuelo cerrado ya no cambia, así que no necesita un proceso. Terminarlo libera recursos, y el histórico permite responder "el vuelo cerró" (410) en lugar de "no existe" (404).
 
@@ -90,6 +97,16 @@ Estado posible de cada decisión: **Implementada**, **Parcial** o **Abierta**.
 
 - Un reintento es la misma clave, del mismo usuario, para el mismo tipo de asiento. Si la clave ya fue usada por otro usuario o para otro tipo, se rechaza con conflicto (409) en lugar de devolver una compra ajena.
 - Las claves viajan en el estado del vuelo y quedan en el histórico al cerrar, así que el reintento de una compra confirmada sigue devolviendo la compra original aunque el vuelo ya se haya agotado o vencido.
+- Con réplicas (decisión 16), el servidor también reintenta por su cuenta: si la líder cae mientras un pedido espera, le pide la compra a la nueva líder. Para que ese reintento interno no compre dos veces, usa siempre una clave: la del cliente o, si no mandó ninguna, el identificador de la compra generado al recibir el pedido. Un reintento del cliente sin clave, en cambio, es una compra nueva.
+
+**Publicación.** La publicación también se puede reintentar sin dejar dos vuelos a la venta, pero sin clave aparte: la clave es el vuelo mismo.
+
+- Un vuelo se identifica por aerolínea, número de vuelo y fecha y hora de salida (`aerolinea`, `numero_vuelo` y `fecha_hora`, obligatorios al publicar). Aerolínea y número no distinguen mayúsculas ni espacios en los extremos. Su formato no se valida (el enunciado no lo pide): la unicidad depende de que la aerolínea mande siempre el mismo código, por ejemplo `AR` + `1234`; `AR` + `AR1234` sería otro vuelo.
+- El `id` es interno: se deriva de esos tres datos (`VUE-` más 16 caracteres de su SHA-256, `Vuelo.id_para/3`). Si el pedido trae un `id`, se ignora. El mismo vuelo da el mismo `id` en cualquier nodo, así que un reintento choca con la verificación de existencia, contra los vuelos activos y el histórico.
+- Si el vuelo ya existe con los mismos datos (origen, destino, tipo de avión, tiempo de oferta y asientos con que se publicó), se responde 200 con el vuelo existente, sin crear réplicas ni volver a notificar. Se comparan los asientos iniciales (`asientos_iniciales`) y no los disponibles, que bajan con las compras.
+- Si existe con otros datos, se rechaza con conflicto (409, `vuelo_ya_existe`). Si está activo pero sin líder que responda, no se puede comparar y se responde 503 para que reintente.
+- Como el `id` lo asigna el sistema, el cliente lo toma de la respuesta de `POST /vuelos`, o busca el vuelo con `GET /vuelos?aerolinea=...&numero_vuelo=...`.
+- Límite conocido: dos publicaciones del mismo vuelo que llegan al mismo tiempo a nodos distintos pueden pasar las dos la verificación antes de que existan las réplicas de la otra. Es un caso muy de borde y no se coordina.
 
 ## 8. Alertas guardadas, por ruta y rango de fechas
 
@@ -122,22 +139,24 @@ Como la regla depende solo de un dato que viaja con la notificación, cada répl
 
 ## 10. Todo el estado en memoria
 
-**Decisión.** Los vuelos activos viven en la memoria de sus procesos. El histórico, las alertas y las notificaciones viven en tablas ETS. Nada se escribe a disco.
+**Decisión.** Los vuelos activos viven en la memoria de sus réplicas (el log de Raft y el `Core`). El histórico, las alertas y las notificaciones viven en tablas ETS. Nada se escribe a disco, tampoco el log de Raft.
 
 **Motivo.** Es un requerimiento explícito del enunciado, por desempeño y por privacidad de los datos.
 
-**Consecuencias.** La durabilidad depende exclusivamente de replicar el estado entre nodos (ver decisiones 11 y 15).
+**Consecuencias.** La durabilidad depende exclusivamente de replicar el estado entre nodos (ver decisiones 15 y 16). Un vuelo se pierde si se pierde la memoria de la mayoría de sus réplicas a la vez.
 
 ## 11. Consistencia por tipo de dato (CAP)
 
 **Decisión.** Tratar distinto a los datos según lo que toleran:
 
 - **Compras y cupo de un vuelo:** consistencia fuerte (CP). Vender dos veces el mismo asiento no es aceptable, así que ante una partición se prefiere rechazar compras antes que arriesgar una sobreventa.
-- **Alertas, notificaciones, histórico y respaldo de vuelos:** consistencia eventual (AP). Toleran estar desactualizados un instante, y conviene que sigan disponibles en cualquier nodo con lectura y escritura local inmediata (R=1, W=1).
+- **Alertas, notificaciones e histórico de vuelos:** consistencia eventual (AP). Toleran estar desactualizados un instante, y conviene que sigan disponibles en cualquier nodo con lectura y escritura local inmediata (R=1, W=1).
 
-**Estado.** Parcial.
-- **Fase 2 (AP - Implementada):** Resuelta completamente en la **Decisión 15** mediante un almacén *leaderless* basado en semilattices CvRDT (G-Set, LWW por versión y 2P-Set con extensión de TTL), difusión rápida de deltas por `:pg` y reconciliación Anti-Entropy Gossip (periódica con jitter y reactiva vía `:pg.monitor`).
-- **Fase 3 (CP - Abierta):** Pendiente la replicación de compras y cupos de vuelos activos mediante consenso Raft 100% en memoria (sin persistencia en disco, cumpliendo la Decisión 10).
+**Estado.** Implementada.
+- **Fase 2 (AP):** decisión 15, un almacén *leaderless* basado en semilattices CvRDT (G-Set, LWW por versión y 2P-Set con extensión de TTL), difusión rápida de deltas por `:pg` y reconciliación Anti-Entropy Gossip (periódica con jitter y reactiva vía `:pg.monitor`).
+- **Fase 3 (CP):** decisión 16, consenso Raft propio y 100% en memoria para las compras y el cupo de los vuelos activos. Una compra se confirma recién cuando la tiene la mayoría de las réplicas; sin mayoría, el vuelo rechaza compras (503) antes que arriesgar una sobreventa.
+
+**Consecuencias.** La única operación con consistencia fuerte es la compra. Las consultas de un vuelo activo (`GET /vuelos`, `GET /vuelos/:id`) se responden con el estado de la líder si se la puede ubicar, o con el de la réplica consultada, que puede estar unos milisegundos atrasado.
 
 ## 12. API REST como única interfaz
 
@@ -153,15 +172,25 @@ Como la regla depende solo de un dato que viaja con la notificación, cada répl
 
 **Motivo.** `:pg` viene con Erlang/OTP, funciona entre nodos conectados y da de baja solo a los procesos que mueren. Permite llegar al proceso de un vuelo sin saber en qué nodo está.
 
-**Consecuencias.** `:pg` no garantiza unicidad. Por eso cada vuelo se registra además con su identificador en un `Registry` de claves únicas (`VuelosRegistry`): un segundo proceso para el mismo vuelo no llega a arrancar. Ese registro es local a cada nodo, así que la unicidad entre nodos sigue pendiente (ver decisión 11).
+**Grupos de cada réplica.** Cada réplica se une a tres grupos: `:vuelos_activos` (todas las réplicas de todos los vuelos, para listar), `{:vuelo, id}` (las réplicas de un vuelo, para encontrar alguna) y `{:vuelo, id, réplica}` (una réplica puntual, para mandarle mensajes de Raft o seguir una redirección a la líder).
+
+**Consecuencias.** `:pg` no garantiza unicidad. Por eso cada réplica se registra además en un `Registry` de claves únicas (`VuelosRegistry`) con la clave `{id, réplica}`: una segunda réplica con el mismo identificador no llega a arrancar, y una publicación concurrente del mismo vuelo en el mismo nodo falla con "el vuelo ya existe". Ese registro es local a cada nodo: si dos nodos publican a la vez un vuelo con el mismo `id` (solo posible si el cliente manda el `id`, porque los que genera el servidor son aleatorios), se crean dos grupos. Esa unicidad entre nodos sigue pendiente.
 
 ## 14. Respaldo del estado para reinicios del proceso
 
-**Decisión.** Después de cada cambio, el proceso del vuelo copia su estado y el instante de vencimiento a una tabla ETS (`VuelosRespaldo`). Si el proceso falla y el supervisor lo reinicia, retoma desde esa copia. Al cerrar el vuelo, la copia se borra.
+**Estado.** Reemplazada por la decisión 16. La tabla `VuelosRespaldo` se eliminó.
 
-**Motivo.** Sin esto, un reinicio volvía al estado de publicación: se recuperaba todo el cupo, se perdían las compras y la oferta empezaba de nuevo, lo que permitía vender dos veces el mismo asiento.
+**Decisión original.** Después de cada cambio, el proceso del vuelo copiaba su estado y el instante de vencimiento a una tabla ETS (`VuelosRespaldo`). Si el proceso fallaba y el supervisor lo reiniciaba, retomaba desde esa copia. En la Fase 2 la tabla además se replicaba entre nodos.
 
-**Consecuencias.** Cubre la falla de un proceso, no la caída del nodo: la tabla vive en la memoria del mismo nodo. La replicación entre nodos (decisión 11 y 15) es la que cubre la resiliencia en el clúster.
+**Motivo original.** Sin esto, un reinicio volvía al estado de publicación: se recuperaba todo el cupo, se perdían las compras y la oferta empezaba de nuevo, lo que permitía vender dos veces el mismo asiento.
+
+**Por qué se reemplazó.**
+
+- No cubría la caída del nodo: la copia replicada existía en otros nodos, pero nadie volvía a levantar el vuelo.
+- La replicación era asíncrona: una compra confirmada justo antes de caer el nodo podía no estar en ninguna otra copia.
+- Con varias réplicas por vuelo, todas escribían la misma clave (el `id` del vuelo) y la replicación pisaba la copia de una con la de otra.
+
+Con Raft, el estado de un vuelo vive en el log de sus réplicas y una compra se confirma recién cuando la tiene la mayoría. Una réplica que se reinicia arranca vacía y se pone al día con la líder (decisión 16), así que la copia ya no hace falta.
 
 ## 15. Data Store AP Leaderless (CvRDTs + Anti-Entropy Gossip)
 
@@ -173,16 +202,45 @@ Como la regla depende solo de un dato que viaja con la notificación, cada répl
    - **Tick Periódico Gossip:** Cada 5 segundos con jitter aleatorio de ±20%, cada nodo selecciona un peer remoto al azar y realiza un intercambio push-pull de snapshots para sanar cualquier delta perdido.
 4. **Semilattices CvRDT convergentes y conmutativas:**
    - `Suscripciones`: G-Set (Grow-only Set) con expiración basada en fecha_fin.
-   - `VuelosHistoricos`: LWW (Last-Write-Wins) gobernado estrictamente por `version` monótona del vuelo.
-   - `VuelosRespaldo`: LWW por versión; al consolidarse el histórico de un vuelo, su respaldo se elimina y se descartan respaldos de vuelos ya cerrados.
+   - `VuelosHistoricos`: LWW (Last-Write-Wins) gobernado estrictamente por `version` monótona del vuelo. Cuando un histórico llega a un nodo, se avisa a las réplicas de ese vuelo que sigan vivas allí para que terminen (decisión 6).
    - `Notificaciones`: 2P-Set con extensión bidireccional de TTL entre notificaciones recibidas y marcas de leída (*tombstones*), garantizando que las marcas nunca venzan antes que las notificaciones aún ante llegadas desordenadas por la red.
 5. **Cero Disco:** La dependencia externa `:ra` fue removida, manteniendo el 100% del estado en RAM con arranque instantáneo y aislamiento total del blast radius.
+
+Los vuelos activos no viajan por este almacén: su estado vive en las réplicas Raft (decisión 16).
+
+## 16. Consenso Raft propio, en memoria, para los vuelos activos
+
+**Decisión.** Las compras y el cupo de cada vuelo activo se replican con una implementación propia de Raft, sin disco. Se separa en dos piezas:
+
+- `LevantarVuelo.Raft`: el protocolo, en funciones puras. Recibe el estado y un evento (un mensaje de otra réplica, un timer que venció, una propuesta) y devuelve el estado nuevo y una lista de efectos. No manda mensajes, no mira el reloj y no sabe nada de vuelos.
+- `LevantarVuelo.Vuelo`: el proceso de cada réplica. Ejecuta los efectos (timers, mensajes a las otras réplicas con `GenServer.cast/2`), aplica las entradas confirmadas sobre su `Core` y responde a quien compró.
+
+**Motivo.** El enunciado exige no perder reservas si se cae un nodo. Con replicación asíncrona (Fase 2), una compra confirmada podía perderse si el nodo moría antes de replicarla, y el vuelo no se volvía a levantar en otro nodo. Raft resuelve las dos cosas: solo se confirma lo que tiene la mayoría y, si cae la líder, otra réplica asume. Se descartó `:ra` porque escribe su log en disco, lo que contradice la decisión 10. Separar el protocolo en un módulo puro permite testear elecciones, replicación y conflictos simulando la red en memoria, sin procesos.
+
+**Cómo funciona.**
+
+1. **Publicación.** `publicar/1` elige un nodo distinto para cada réplica, empezando por el propio. Si no hay tantos nodos conectados como réplicas, no crea nada y responde 503. Crea todas las réplicas, les manda `:arranque_inicial` y responde recién cuando hay líder y la mayoría confirmó su primera entrada. Si no lo logra en un segundo, detiene las réplicas y responde 503.
+2. **Compra.** La fachada le pide la compra a cualquier réplica. Si es seguidora, responde con quién es la líder y la fachada le repite el pedido; si hay una elección en curso, reintenta con espera creciente. La líder valida la forma del pedido antes de anotarlo en el log (lo que entra al log lo aplican todas las réplicas, así que nunca puede ser algo que haga fallar a `Core`), lo replica y responde cuando la mayoría lo tiene. El cupo, la idempotencia y el vencimiento se deciden al aplicar la entrada, igual en todas las réplicas.
+3. **Elección.** Cada réplica tiene un timer de elección al azar (150 a 300 ms). Si no tiene noticias de la líder, se postula; gana con la mayoría de los votos. La nueva líder anota una entrada vacía (`:no_op`) para confirmar lo que dejó pendiente la anterior.
+4. **Líder aislada.** Si en una ventana no le responde la mayoría, deja de ser líder y responde 503 a quienes esperaban, en lugar de dejarlos colgados.
+5. **Réplica reiniciada.** El supervisor la reinicia con los mismos datos. Nace vacía y en `recovering`: no vota ni se postula hasta que la líder le manda todo el log y queda al día. Solo las réplicas recién creadas al publicar reciben `:arranque_inicial` y pueden votar desde el principio; una réplica reiniciada nunca lo recibe, porque ese aviso no viaja en sus datos.
+6. **Nodo que vuelve.** Si la réplica de un nodo conectado falta hace más de un segundo (el nodo se cayó y volvió vacío), la líder la vuelve a crear allí, en `recovering`.
+
+**Configuración.** `RAFT_CLUSTER_SIZE` (réplicas por vuelo: 3, o 1 si el nodo corre sin distribución), `RAFT_HEARTBEAT_MS` (50), `RAFT_ELECTION_MIN_MS` (150) y `RAFT_ELECTION_MAX_MS` (300). En los tests, las réplicas de un vuelo se crean todas en el mismo nodo para poder probar caídas.
+
+**Consecuencias y límites.**
+
+- **Tolerancia.** Con 3 réplicas, un vuelo sigue vendiendo si cae una; con 5, si caen dos. Si se pierde la mayoría a la vez, el vuelo deja de vender (CP: nunca vende de más) y, como no tiene memoria en disco, sus compras se pierden.
+- **Réplica en recovering y caída de la líder.** Si una réplica se reinicia y la líder se cae antes de ponerla al día, quedan dos procesos vivos pero uno solo puede votar: equivale a perder 2 de 3 réplicas. No hay líder, las compras responden 503 y el vuelo **tampoco vence** (el timer de vencimiento solo corre en la líder), así que no escribe el histórico ni avisa el cierre, y no se recupera solo. La ventana es corta (hasta que la líder sincroniza a la réplica); con 5 réplicas hacen falta tres fallas casi simultáneas.
+- **Menos nodos que réplicas.** Publicar responde 503: con un nodo caído no se publican vuelos nuevos, aunque los ya publicados siguen vendiendo mientras tengan mayoría. Sin disco, las réplicas en nodos distintos son las que reemplazan al almacenamiento estable de Raft, y el grupo tiene que ser fijo, no armado con los nodos que se ven; un grupo más chico tampoco evitaría que cada lado de una partición publique el mismo vuelo. Sin distribución (`mix run` suelto) cada vuelo tiene una sola réplica y no tolera caídas.
+- **Costo de cada compra.** Una compra espera un viaje de ida y vuelta a la mayoría de las réplicas. Las compras rechazadas (sin cupo, clave en conflicto) también pasan por el log.
+- **Sin cambio de réplicas en caliente.** No se agregan ni quitan réplicas a un vuelo activo. Para escalar, los vuelos nuevos se reparten entre los nodos disponibles; los vuelos duran minutos.
 
 ## Problemas corregidos
 
 Defectos detectados en la revisión del código y ya resueltos, cada uno con su test:
 
-- **Reinicio de un vuelo.** Un vuelo reiniciado perdía las ventas y recuperaba todo el cupo. Ahora retoma su último estado (decisión 14).
+- **Reinicio de un vuelo.** Un vuelo reiniciado perdía las ventas y recuperaba todo el cupo. Primero se resolvió con un respaldo en ETS (decisión 14); ahora la réplica reiniciada se pone al día con la líder (decisión 16).
 - **Datos inválidos en la compra.** Un `usuario_id` que no fuera texto hacía fallar al proceso del vuelo. Ahora se rechaza con 400, igual que un tipo de asiento inexistente.
 - **Idempotencia.** Se perdía al cerrar el vuelo y no distinguía usuarios (decisión 7).
 - **Publicación concurrente con el mismo identificador.** Creaba varios procesos para el mismo vuelo (decisión 13).
@@ -190,10 +248,12 @@ Defectos detectados en la revisión del código y ya resueltos, cada uno con su 
 - **Pérdida de notificaciones.** Se marcaban como leídas antes de escribirlas en el stream; ahora se marcan después, y lo no enviado queda pendiente.
 - **Orden de las notificaciones pendientes.** Se entregaban sin orden; ahora, en el orden en que se generaron.
 - **Vuelo que no responde.** Un timeout o la caída del proceso durante una compra terminaba en un error 500; ahora responde 503 y el cliente puede reintentar con la misma clave.
-- **Compra durante un reinicio.** En el instante entre la caída del proceso de un vuelo y su reinicio, una compra respondía 404 "vuelo no encontrado", como si el vuelo no existiera. Ahora, si el vuelo tiene estado respaldado, responde 503 igual que el caso anterior.
+- **Compra durante un reinicio.** En el instante entre la caída del proceso de un vuelo y su reinicio, una compra respondía 404 "vuelo no encontrado", como si el vuelo no existiera. Ahora, mientras el vuelo no tiene líder, la compra se reintenta y, si no aparece una, responde 503 igual que el caso anterior.
+- **Réplica que no se reiniciaba.** Al morir una réplica, el supervisor a veces la reiniciaba antes de que el Registry borrara su pid. `start_link` encontraba la clave registrada, devolvía `:ignore` creyendo que la réplica seguía viva, y el supervisor descartaba al hijo en lugar de reiniciarlo (8% de las caídas en una prueba en loop). Ahora `start_link` solo devuelve `:ignore` si la réplica registrada está viva; si el pid está muerto, espera unos milisegundos a que el Registry lo borre.
 
 ## Requerimientos del enunciado todavía sin decisión
 
 - **Monitoreo** para detectar picos de demanda.
-- **Escalado:** cómo se agregan y quitan nodos, y qué pasa con los vuelos de un nodo que se retira.
-- **Tolerancia a fallos:** recuperación de un nodo caído a partir de los restantes sin perder reservas (depende de la decisión 11).
+- **Escalado:** parcial. Los vuelos nuevos se reparten entre los nodos conectados, así que sumar nodos reparte la carga, y la réplica de un nodo que vuelve se recrea sola (decisión 16). Falta definir cómo se retira un nodo de forma ordenada y si se automatiza.
+
+La **tolerancia a fallos** (recuperar un nodo caído a partir de los restantes sin perder reservas) quedó resuelta con la decisión 16, con los límites que se indican allí.

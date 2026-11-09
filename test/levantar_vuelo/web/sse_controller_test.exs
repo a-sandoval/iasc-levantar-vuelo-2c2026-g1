@@ -13,7 +13,11 @@ defmodule LevantarVuelo.Web.SseControllerTest do
 
   defp registrar(usuario, ids) do
     for id <- ids do
-      Notificaciones.registrar_recibida(%{id: "#{id}_#{usuario}", usuario_id: usuario, tipo: "prueba"})
+      Notificaciones.registrar_recibida(%{
+        id: "#{id}_#{usuario}",
+        usuario_id: usuario,
+        tipo: "prueba"
+      })
     end
   end
 
