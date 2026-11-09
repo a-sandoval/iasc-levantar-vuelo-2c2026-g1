@@ -31,6 +31,8 @@ defmodule LevantarVuelo.Vuelo do
   alias LevantarVuelo.VuelosSupervisor
   alias LevantarVuelo.Web.SseDispatcher
 
+  require Logger
+
   # Reintentos de una compra mientras no hay líder (espera creciente: 20, 40, 80, 160, 320 ms)
   @reintentos_compra 5
   @espera_inicial_ms 20
@@ -144,16 +146,21 @@ defmodule LevantarVuelo.Vuelo do
 
     case VuelosSupervisor.iniciar_vuelo_en_cluster(vuelo_params, self()) do
       {:ok, replicas} ->
+        nodos = Enum.map(replicas, fn {{n, _}, _} -> n end)
+        Logger.info("[Raft] Publicando vuelo #{id}: #{length(replicas)} réplicas creadas en #{inspect(nodos)}. Esperando líder...")
+
         case esperar_lider(id, replicas) do
           :ok ->
             # Con ofertas muy cortas el vuelo puede haber cerrado: se resuelve vía histórico
             with {:ok, _origen_datos, estado_vuelo} <- obtener(id) do
               evento_vuelo = Map.put(estado_vuelo, :publicado_en, publicado_en)
               SseDispatcher.publicar_evento({:vuelo_publicado, evento_vuelo})
+              Logger.info("[Raft] Vuelo #{id} publicado exitosamente con quórum y listo para compras")
               {:ok, estado_vuelo}
             end
 
           {:error, motivo} ->
+            Logger.error("[Raft] Vuelo #{id} no pudo formar quórum a tiempo (#{inspect(motivo)}). Abortando réplicas...")
             detener_replicas(replicas)
             {:error, motivo}
         end
@@ -598,6 +605,14 @@ defmodule LevantarVuelo.Vuelo do
   # ============================================================================
 
   defp procesar(state, {raft, efectos}) do
+    if state.raft.role != raft.role do
+      Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Cambio de rol: #{state.raft.role} -> #{raft.role} (term: #{raft.current_term})")
+    end
+
+    if state.raft.recovering and not raft.recovering do
+      Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Catch-up completo: réplica sincronizada hasta commit index #{raft.commit_index} (recovering=false)")
+    end
+
     state = ejecutar_efectos(%{state | raft: raft}, efectos)
 
     if state.cerrado?,
@@ -624,12 +639,14 @@ defmodule LevantarVuelo.Vuelo do
   defp ejecutar_efecto(:stop_heartbeat_timer, state), do: cancelar(state, :heartbeat)
 
   defp ejecutar_efecto(:became_leader, state) do
+    Logger.info("[Raft] Vuelo #{state.id} [#{node()}] ¡ASUMIÓ COMO LÍDER! (term: #{state.raft.current_term})")
     # Se revisa al terminar de procesar el evento actual, para no proponer en medio de otros efectos
     send(self(), :revisar_vencimiento)
     state
   end
 
   defp ejecutar_efecto(:lost_leadership, state) do
+    Logger.warning("[Raft] Vuelo #{state.id} [#{node()}] PERDIÓ EL LIDERAZGO (pérdida de quórum o término superado)")
     # Nadie queda colgado: quien esperaba reintenta contra la nueva líder con la misma clave
     for {_indice, from} <- state.pendientes, do: GenServer.reply(from, {:error, :no_disponible})
     cancelar(%{state | pendientes: %{}}, :expiracion)
@@ -652,12 +669,22 @@ defmodule LevantarVuelo.Vuelo do
 
     case entrada.command do
       :no_op ->
+        Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Entrada :no_op comprometida en log (líder establecido en term #{state.raft.current_term})")
         # El :no_op confirmado indica que el grupo tiene líder y mayoría: el vuelo está listo
         if state.notificar_listo, do: send(state.notificar_listo, {:vuelo_listo, state.id})
         %{state | notificar_listo: nil}
 
       {:reservar, usuario_id, seleccion, clave, metadata} ->
         {resultado, core} = aplicar_compra(state, usuario_id, seleccion, clave, metadata)
+
+        case resultado do
+          {:ok, compra} ->
+            Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Compra confirmada [log_idx=#{entrada.index}]: #{usuario_id} compró #{inspect(compra.asientos)} (disponibles: #{inspect(core.disponibles)})")
+
+          {:error, motivo} ->
+            Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Compra rechazada [log_idx=#{entrada.index}]: #{inspect(motivo)} para #{usuario_id}")
+        end
+
         state = responder(%{state | core: core}, entrada.index, resultado)
 
         if core.estado == :agotado and not state.cerrado?,
@@ -668,6 +695,7 @@ defmodule LevantarVuelo.Vuelo do
         if state.cerrado? or state.core.estado != :activo do
           state
         else
+          Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Oferta expirada por tiempo")
           {:ok, core_expirado} = Core.expirar(state.core)
           cerrar(%{state | core: core_expirado}, :vuelo_expirado, cerrado_en)
         end
@@ -715,6 +743,7 @@ defmodule LevantarVuelo.Vuelo do
   # Cierre: cada réplica que aplica la entrada de cierre guarda el histórico y emite el evento
   # con el mismo cerrado_en (tomado del log). Las notificaciones se deduplican por id.
   defp cerrar(state, evento, cerrado_en) do
+    Logger.info("[Raft] Vuelo #{state.id} [#{node()}] CERRADO (#{evento}). Guardando histórico y finalizando réplica.")
     VuelosHistoricos.guardar(state.core)
     emitir_broadcast({evento, Map.put(state.core, :cerrado_en, cerrado_en)})
 
@@ -816,6 +845,8 @@ defmodule LevantarVuelo.Vuelo do
 
       ahora - ausente_desde >= @recrear_replica_tras_ms ->
         # Nace en recovering (sin :arranque_inicial) y se pone al día con la líder
+        Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Recreando réplica faltante en nodo #{inspect(nodo)}...")
+
         :erpc.cast(nodo, VuelosSupervisor, :iniciar_replica, [
           Map.put(state.attrs, :replica, peer)
         ])
@@ -830,6 +861,10 @@ defmodule LevantarVuelo.Vuelo do
   defp recrear_si_corresponde(state, _peer), do: state
 
   defp anunciar_arranque(state) do
+    if state.raft.recovering do
+      Logger.info("[Raft] Vuelo #{state.id} [#{node()}] Réplica #{inspect(state.replica)} inició en recovering: true. Notificando para catch-up...")
+    end
+
     handshake = %{type: :startup_handshake, from: state.replica}
 
     state.raft.peers
@@ -860,8 +895,13 @@ defmodule LevantarVuelo.Vuelo do
         pedido = %{pedido | vuelo_id: vuelo_id}
 
         case pid_de_replica(vuelo_id, lider) do
-          {:ok, pid_lider} when restantes > 0 -> pedir_compra(pid_lider, pedido, restantes - 1)
-          _sin_lider -> reintentar_compra(destino, pedido, restantes)
+          {:ok, pid_lider} when restantes > 0 ->
+            Logger.info("[Raft] Redirigiendo compra de #{pedido.usuario_id} hacia el líder en #{inspect(lider)}...")
+            pedir_compra(pid_lider, pedido, restantes - 1)
+
+          _sin_lider ->
+            Logger.info("[Raft] Redirección hacia líder #{inspect(lider)}, pero aún no responde. Reintentando...")
+            reintentar_compra(destino, pedido, restantes)
         end
 
       {:error, :no_disponible} ->
