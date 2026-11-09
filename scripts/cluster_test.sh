@@ -84,8 +84,11 @@ SSE_PID=$!
 sleep 1
 
 echo "Publicando vuelo en Nodo 1..."
-curl -s -X POST "$NODE1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T10:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}" | jq .
+RESPUESTA=$(curl -s -X POST "$NODE1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T10:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}")
+echo "$RESPUESTA" | jq .
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_ID=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 sleep 1
 

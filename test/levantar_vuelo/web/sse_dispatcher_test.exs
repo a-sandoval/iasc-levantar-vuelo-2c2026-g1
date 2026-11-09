@@ -14,9 +14,10 @@ defmodule LevantarVuelo.Web.SseDispatcherTest do
 
     antes = System.system_time(:millisecond)
 
-    {:ok, _} =
+    {:ok, %{id: vuelo_id}} =
       Vuelo.publicar(%{
-        "id" => vuelo_id,
+        "aerolinea" => "AR",
+        "numero_vuelo" => vuelo_id,
         "origen" => "EZE",
         "destino" => "GRU",
         "tipo_avion" => "Boeing 737",

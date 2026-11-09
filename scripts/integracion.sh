@@ -131,8 +131,9 @@ if ! servidor_responde; then
 fi
 
 S="$(date +%s)"
-VUELO="integracion-$S"
-VUELO_CORTO="integracion-corto-$S"
+# Números de vuelo de la prueba; los id los asigna el sistema al publicar
+NUMERO="IA-$S"
+NUMERO_CORTO="IA-CORTO-$S"
 FECHA="$(dia 30)"
 
 # abrir_stream NOMBRE DESCRIPCION_DE_SU_ALERTA
@@ -208,16 +209,21 @@ echo
 echo "=== 2. Publicación de un vuelo (2 ventana, 2 pasillo, 1 entre_asientos) ==="
 DATOS_VUELO="\"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"${FECHA}T14:30\""
 
-pedir POST /vuelos "{\"id\": \"$VUELO\", $DATOS_VUELO, \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 2, \"pasillo\": 2, \"entre_asientos\": 1}}"
+PUBLICACION="{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$NUMERO\", $DATOS_VUELO, \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 2, \"pasillo\": 2, \"entre_asientos\": 1}}"
+pedir POST /vuelos "$PUBLICACION"
 verificar "la aerolínea publica el vuelo" 201 "$CODIGO"
+VUELO=$(texto id)
 
-pedir POST /vuelos "{\"id\": \"$VUELO\", $DATOS_VUELO, \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 2}}"
-verificar "publicar otra vez el mismo ID se rechaza" "409 vuelo_ya_existe" "$CODIGO $(texto error)"
+pedir POST /vuelos "$PUBLICACION"
+verificar "reintentar la publicación devuelve el mismo vuelo" "200 vuelo_ya_publicado $VUELO" "$CODIGO $(texto status) $(texto id)"
 
-pedir POST /vuelos "{$DATOS_VUELO, \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 0}}"
+pedir POST /vuelos "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$NUMERO\", $DATOS_VUELO, \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 2}}"
+verificar "publicar el mismo vuelo con otros datos se rechaza" "409 vuelo_ya_existe" "$CODIGO $(texto error)"
+
+pedir POST /vuelos "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"IA-SIN-ASIENTOS-$S\", $DATOS_VUELO, \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 0}}"
 verificar "un vuelo sin asientos se rechaza" 400 "$CODIGO"
 
-pedir POST /vuelos "{\"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"15/11/2030 14:30\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}"
+pedir POST /vuelos "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"IA-FECHA-$S\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"15/11/2030 14:30\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}"
 verificar "un vuelo con la fecha mal formada se rechaza" "400 fecha_invalida" "$CODIGO $(texto error)"
 
 pedir GET "/vuelos/$VUELO"
@@ -280,8 +286,9 @@ verificar "comprar en un vuelo inexistente responde 404" 404 "$CODIGO"
 # ------------------------------------------------------------------------------
 echo
 echo "=== 5. Vuelo que vence (oferta de $OFERTA_CORTA_MS ms, 2 ventanas) ==="
-pedir POST /vuelos "{\"id\": \"$VUELO_CORTO\", $DATOS_VUELO, \"tiempo_oferta_ms\": $OFERTA_CORTA_MS, \"asientos\": {\"ventana\": 2}}"
+pedir POST /vuelos "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$NUMERO_CORTO\", $DATOS_VUELO, \"tiempo_oferta_ms\": $OFERTA_CORTA_MS, \"asientos\": {\"ventana\": 2}}"
 verificar "la aerolínea publica un vuelo con oferta corta" 201 "$CODIGO"
+VUELO_CORTO=$(texto id)
 
 comprar "$VUELO_CORTO" carlos "\"tipo_asiento\": \"ventana\""
 verificar "carlos compra una ventana antes del vencimiento" 200 "$CODIGO"

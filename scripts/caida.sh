@@ -95,7 +95,8 @@ matar_vuelo() {
   local veces="${1:-1}"
   local intervalo="${2:-0}"
   if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^$NODO$"; then
-    docker exec "$NODO" /app/bin/levantar_vuelo rpc "for _ <- 1..$veces do case LevantarVuelo.Vuelo.donde_esta(\"$VUELO\") do {:ok, pid} -> Process.exit(pid, :kill); IO.puts(\"MATADO #{inspect(pid)}\"); :error -> IO.puts(\"SIN_PROCESO\"); otro -> IO.puts(\"ERROR: #{inspect(otro)}\") end; if $veces > 1 and $intervalo > 0, do: Process.sleep($intervalo) end" 2>&1
+    # MSYS_NO_PATHCONV evita que Git Bash convierta /app/bin/... en una ruta de Windows
+    MSYS_NO_PATHCONV=1 docker exec "$NODO" /app/bin/levantar_vuelo rpc "for _ <- 1..$veces do case LevantarVuelo.Vuelo.donde_esta(\"$VUELO\") do {:ok, pid} -> Process.exit(pid, :kill); IO.puts(\"MATADO #{inspect(pid)}\"); :error -> IO.puts(\"SIN_PROCESO\"); otro -> IO.puts(\"ERROR: #{inspect(otro)}\") end; if $veces > 1 and $intervalo > 0, do: Process.sleep($intervalo) end" 2>&1
   else
     elixir --sname "caida_cli_$RANDOM" "$RAIZ/scripts/matar_vuelo.exs" "$NODO" "$VUELO" "$@" 2>&1
   fi
@@ -133,16 +134,18 @@ if ! servidor_responde; then
 fi
 
 S="$(date +%s)"
-VUELO="caida_$S"
+NUMERO="CAIDA-$S"
 TMP_DIR="$(mktemp -d)"
 
-echo "Prueba de caída contra $HOST (nodo $NODO, vuelo $VUELO)"
+echo "Prueba de caída contra $HOST (nodo $NODO, vuelo número $NUMERO)"
 
 # ------------------------------------------------------------------------------
 echo
 echo "=== A. Caída sin carga ==="
-pedir POST /vuelos "{\"id\": \"$VUELO\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2030-01-15T14:30\", \"tiempo_oferta_ms\": 300000, \"asientos\": {\"ventana\": $ASIENTOS}}"
+pedir POST /vuelos "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$NUMERO\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2030-01-15T14:30\", \"tiempo_oferta_ms\": 300000, \"asientos\": {\"ventana\": $ASIENTOS}}"
 verificar "se publica un vuelo con $ASIENTOS ventanas" 201 "$CODIGO"
+# El id lo asigna el sistema
+VUELO="$(texto id)"
 
 comprar ana 2 "k-ana-$S"
 verificar "ana compra 2 ventanas" 200 "$CODIGO"

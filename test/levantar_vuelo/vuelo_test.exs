@@ -9,17 +9,25 @@ defmodule LevantarVuelo.VueloTest do
     start_supervised!({Vuelo, attrs})
   end
 
-  defp params_vuelo(id, asientos) do
+  @aerolinea "TST"
+  @fecha_hora "2026-11-15T14:30"
+
+  # Datos de publicación de un vuelo con número `numero`. El id lo asigna el sistema: los tests
+  # lo toman de la respuesta de `publicar/1` o lo calculan con `id_de/2`.
+  defp params_vuelo(numero, asientos) do
     %{
-      "id" => id,
+      "aerolinea" => @aerolinea,
+      "numero_vuelo" => numero,
       "origen" => "EZE",
       "destino" => "MAD",
       "tipo_avion" => "Boeing 737",
-      "fecha_hora" => "2026-11-15T14:30",
+      "fecha_hora" => @fecha_hora,
       "tiempo_oferta_ms" => 120_000,
       "asientos" => asientos
     }
   end
+
+  defp id_de(numero, fecha_hora \\ @fecha_hora), do: Vuelo.id_para(@aerolinea, numero, fecha_hora)
 
   # Registra en :pg un proceso que se hace pasar por el actor del vuelo y falla
   # apenas recibe una llamada, como un actor que se cae en medio de una compra.
@@ -225,6 +233,8 @@ defmodule LevantarVuelo.VueloTest do
 
       assert {:ok, estado} =
                Vuelo.publicar(%{
+                 "aerolinea" => "AR",
+                 "numero_vuelo" => "AR-VALIDA-#{System.unique_integer([:positive])}",
                  "origen" => "EZE",
                  "destino" => "MIA",
                  "tipo_avion" => "Boeing 737",
@@ -242,33 +252,59 @@ defmodule LevantarVuelo.VueloTest do
       assert estado.disponibles.entre_asientos == 1
     end
 
-    test "rechaza publicar si el vuelo con el mismo ID ya existe (activo o historico)" do
-      vuelo_id = "VUE-DUP-#{System.unique_integer([:positive])}"
+    test "el id es interno: sale de aerolínea, número y fecha, e ignora el que mande el cliente" do
+      numero = "AR-ID-#{System.unique_integer([:positive])}"
+      params = params_vuelo(numero, %{"ventana" => 2}) |> Map.put("id", "ID-DEL-CLIENTE")
 
-      params = %{
-        "id" => vuelo_id,
-        "origen" => "EZE",
-        "destino" => "MIA",
-        "tipo_avion" => "Boeing 737",
-        "fecha_hora" => "2026-11-15T14:30",
-        "tiempo_oferta_ms" => 120_000,
-        "asientos" => %{"ventana" => 2}
-      }
+      assert {:ok, vuelo} = Vuelo.publicar(params)
+      assert vuelo.id == id_de(numero)
+      assert vuelo.aerolinea == @aerolinea
+      assert vuelo.numero_vuelo == numero
+      assert Vuelo.donde_esta("ID-DEL-CLIENTE") == :error
+
+      # Aerolínea y número no distinguen mayúsculas ni espacios en los extremos
+      assert Vuelo.id_para(" tst ", String.downcase(numero), @fecha_hora) == vuelo.id
+
+      # El mismo número otro día, o el mismo día a otra hora, es otro vuelo
+      assert id_de(numero, "2026-11-16T14:30") != vuelo.id
+      assert id_de(numero, "2026-11-15T20:00") != vuelo.id
+    end
+
+    test "rechaza publicar si falta la aerolínea o el número de vuelo" do
+      params = params_vuelo("AR-FALTA", %{"ventana" => 1})
+
+      for campo <- ["aerolinea", "numero_vuelo"], valor <- [nil, "", 123] do
+        assert {:error, :parametros_invalidos} = Vuelo.publicar(Map.put(params, campo, valor))
+      end
+    end
+
+    test "rechaza publicar el mismo vuelo con otros datos (activo o histórico)" do
+      numero = "AR-DUP-#{System.unique_integer([:positive])}"
+      params = params_vuelo(numero, %{"ventana" => 2})
 
       assert {:ok, _} = Vuelo.publicar(params)
-      assert {:error, :vuelo_ya_existe} = Vuelo.publicar(params)
+      assert {:error, :vuelo_ya_existe} = Vuelo.publicar(Map.put(params, "destino", "MIA"))
 
-      hist_id = "VUE-DUP-HIST-#{System.unique_integer([:positive])}"
-      VuelosHistoricos.guardar(%{id: hist_id, origen: "EZE", destino: "MDZ", estado: :expirado})
-      assert {:error, :vuelo_ya_existe} = Vuelo.publicar(Map.put(params, "id", hist_id))
+      hist_numero = "AR-DUP-HIST-#{System.unique_integer([:positive])}"
+
+      VuelosHistoricos.guardar(%{
+        id: id_de(hist_numero),
+        origen: "EZE",
+        destino: "MDZ",
+        estado: :expirado
+      })
+
+      assert {:error, :vuelo_ya_existe} =
+               Vuelo.publicar(params_vuelo(hist_numero, %{"ventana" => 2}))
     end
 
     test "comprar/4 resuelve Two-Step Fallback e idempotencia" do
       vuelo_id = "VUE-CTX-#{System.unique_integer([:positive])}"
 
-      {:ok, _} =
+      {:ok, %{id: vuelo_id}} =
         Vuelo.publicar(%{
-          "id" => vuelo_id,
+          "aerolinea" => "AR",
+          "numero_vuelo" => vuelo_id,
           "origen" => "EZE",
           "destino" => "MAD",
           "tipo_avion" => "Airbus 320",
@@ -298,7 +334,9 @@ defmodule LevantarVuelo.VueloTest do
 
     test "comprar/4 con varios asientos es atómico e idempotente" do
       vuelo_id = "VUE-MULTI-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2, "pasillo" => 2}))
+
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2, "pasillo" => 2}))
 
       # Pide más ventanas de las que hay: no se lleva tampoco el pasillo
       assert {:error, :sin_cupo_del_tipo} =
@@ -324,7 +362,9 @@ defmodule LevantarVuelo.VueloTest do
 
     test "concurrencia: compras de varios asientos nunca venden de más ni parcialmente" do
       vuelo_id = "VUE-MULTI-RACE-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 5, "pasillo" => 5}))
+
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 5, "pasillo" => 5}))
 
       # 10 usuarios piden 2 ventanas + 2 pasillos: solo entran 2 pedidos completos
       resultados =
@@ -345,7 +385,9 @@ defmodule LevantarVuelo.VueloTest do
     test "escenario del enunciado: A y B quieren la única ventana, C no tiene preferencia" do
       :pg.join(:pg, :cluster_eventos, self())
       vuelo_id = "VUE-ABC-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1, "pasillo" => 1}))
+
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1, "pasillo" => 1}))
 
       # B compra la ventana
       assert {:ok, compra_b} = Vuelo.comprar(vuelo_id, "B", "ventana")
@@ -372,7 +414,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "comprar/4 rechaza identificadores que no son texto sin afectar al vuelo" do
       vuelo_id = "VUE-VALID-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
       {:ok, pid} = Vuelo.donde_esta(vuelo_id)
       {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
 
@@ -430,7 +472,7 @@ defmodule LevantarVuelo.VueloTest do
 
       inicio = System.monotonic_time(:millisecond)
 
-      {:ok, _} =
+      {:ok, %{id: vuelo_id}} =
         Vuelo.publicar(
           params_vuelo(vuelo_id, %{"ventana" => 3})
           |> Map.put("tiempo_oferta_ms", 600)
@@ -462,7 +504,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "un reintento idempotente devuelve la compra original aunque el vuelo ya haya cerrado" do
       vuelo_id = "VUE-IDEM-CIERRE-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1}))
 
       # La compra del último asiento cierra el vuelo
       assert {:ok, compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-ultimo")
@@ -480,7 +522,9 @@ defmodule LevantarVuelo.VueloTest do
 
     test "la idempotency_key de un usuario no le entrega su compra a otro" do
       vuelo_id = "VUE-IDEM-USR-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 5, "pasillo" => 5}))
+
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 5, "pasillo" => 5}))
 
       assert {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
 
@@ -491,17 +535,25 @@ defmodule LevantarVuelo.VueloTest do
       assert estado.disponibles == %{ventana: 4, pasillo: 5, entre_asientos: 0}
     end
 
-    test "publicaciones concurrentes con el mismo ID crean un único vuelo" do
-      vuelo_id = "VUE-RACE-#{System.unique_integer([:positive])}"
-      params = params_vuelo(vuelo_id, %{"ventana" => 1})
+    test "publicaciones concurrentes del mismo vuelo crean un único grupo" do
+      numero = "AR-RACE-#{System.unique_integer([:positive])}"
+      vuelo_id = id_de(numero)
+      params = params_vuelo(numero, %{"ventana" => 1})
 
       resultados =
         1..20
         |> Enum.map(fn _ -> Task.async(fn -> Vuelo.publicar(params) end) end)
         |> Task.await_many()
 
+      # Una sola lo crea. Las demás chocan con el Registry mientras se crea, reconocen el
+      # reintento si ya existe, o no lo pueden comparar si todavía no tiene líder.
       assert Enum.count(resultados, &match?({:ok, _}, &1)) == 1
-      assert Enum.count(resultados, &(&1 == {:error, :vuelo_ya_existe})) == 19
+
+      assert Enum.all?(resultados, fn
+               {:ok, _} -> true
+               {:ok, :ya_publicado, %{id: ^vuelo_id}} -> true
+               {:error, motivo} -> motivo in [:vuelo_ya_existe, :no_disponible]
+             end)
 
       # Un único grupo Raft: exactamente las N réplicas del vuelo publicado
       assert length(:pg.get_members(:pg, {:vuelo, vuelo_id})) == Vuelo.raft_config(:cluster_size)
@@ -521,7 +573,7 @@ defmodule LevantarVuelo.VueloTest do
       for asientos <- invalidos do
         vuelo_id = "VUE-ASIENTOS-#{System.unique_integer([:positive])}"
         assert {:error, :parametros_invalidos} = Vuelo.publicar(params_vuelo(vuelo_id, asientos))
-        assert Vuelo.donde_esta(vuelo_id) == :error
+        assert Vuelo.donde_esta(id_de(vuelo_id)) == :error
       end
     end
 
@@ -540,7 +592,7 @@ defmodule LevantarVuelo.VueloTest do
         params = params_vuelo(vuelo_id, %{"ventana" => 1}) |> Map.put("fecha_hora", fecha_hora)
 
         assert {:error, :fecha_invalida} = Vuelo.publicar(params)
-        assert Vuelo.donde_esta(vuelo_id) == :error
+        assert Vuelo.donde_esta(id_de(vuelo_id, fecha_hora)) == :error
       end
 
       for fecha_hora <- ["2026-11-15T14:30", "2026-11-15T14:30:00", "2028-02-29T00:00"] do
@@ -585,9 +637,9 @@ defmodule LevantarVuelo.VueloTest do
       params = params_vuelo(vuelo_id, %{"ventana" => 1}) |> Map.put("tiempo_oferta_ms", 1)
 
       for _ <- 1..20 do
-        id = "#{vuelo_id}-#{System.unique_integer([:positive])}"
-        assert {:ok, estado} = Vuelo.publicar(Map.put(params, "id", id))
-        assert estado.id == id
+        numero = "#{vuelo_id}-#{System.unique_integer([:positive])}"
+        assert {:ok, estado} = Vuelo.publicar(Map.put(params, "numero_vuelo", numero))
+        assert estado.id == id_de(numero)
       end
 
       # Deja que venzan todos antes de terminar, para no emitir eventos sobre otros tests
@@ -597,9 +649,10 @@ defmodule LevantarVuelo.VueloTest do
     test "obtener/1 con Two-Step Fallback" do
       vuelo_id = "VUE-ACT-#{System.unique_integer([:positive])}"
 
-      {:ok, _} =
+      {:ok, %{id: vuelo_id}} =
         Vuelo.publicar(%{
-          "id" => vuelo_id,
+          "aerolinea" => "AR",
+          "numero_vuelo" => vuelo_id,
           "origen" => "EZE",
           "destino" => "SCL",
           "tipo_avion" => "Embraer 190",
@@ -642,18 +695,38 @@ defmodule LevantarVuelo.VueloTest do
       assert is_list(catalogo.vuelos_historicos)
     end
 
+    test "listar/1 encuentra un vuelo por aerolínea y número, activo o cerrado" do
+      numero = "AR-BUSCAR-#{System.unique_integer([:positive])}"
+      {:ok, vuelo} = Vuelo.publicar(params_vuelo(numero, %{"ventana" => 1}))
+
+      # Sin distinguir mayúsculas, igual que la clave del vuelo
+      catalogo = Vuelo.listar(%{aerolinea: "tst", numero_vuelo: String.downcase(numero)})
+      assert [%{id: id}] = catalogo.vuelos_activos
+      assert id == vuelo.id
+      assert Vuelo.listar(%{aerolinea: "OTRA", numero_vuelo: numero}).vuelos_activos == []
+
+      # Cerrado, se encuentra en el histórico
+      {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+      esperar(fn -> Vuelo.donde_esta(vuelo.id) == :error end)
+      catalogo = Vuelo.listar(%{aerolinea: @aerolinea, numero_vuelo: numero})
+      assert catalogo.vuelos_activos == []
+      assert [%{id: ^id}] = catalogo.vuelos_historicos
+    end
+
     test "listar/1 filtra activos por origen" do
       id = "LISTA-FILTRO-ORIG-#{System.unique_integer([:positive])}"
 
-      Vuelo.publicar(%{
-        "id" => id,
-        "origen" => "GRU",
-        "destino" => "EZE",
-        "tipo_avion" => "Boeing 737",
-        "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000,
-        "asientos" => %{"ventana" => 1}
-      })
+      {:ok, %{id: id}} =
+        Vuelo.publicar(%{
+          "aerolinea" => "AR",
+          "numero_vuelo" => id,
+          "origen" => "GRU",
+          "destino" => "EZE",
+          "tipo_avion" => "Boeing 737",
+          "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 1}
+        })
 
       catalogo = Vuelo.listar(%{origen: "GRU"})
       ids = Enum.map(catalogo.vuelos_activos, & &1.id)
@@ -682,25 +755,29 @@ defmodule LevantarVuelo.VueloTest do
       id_ok = "LISTA-FILTRO-CUPO-A-#{System.unique_integer([:positive])}"
       id_no = "LISTA-FILTRO-CUPO-B-#{System.unique_integer([:positive])}"
 
-      Vuelo.publicar(%{
-        "id" => id_ok,
-        "origen" => "EZE",
-        "destino" => "MAD",
-        "tipo_avion" => "Boeing 737",
-        "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000,
-        "asientos" => %{"ventana" => 3}
-      })
+      {:ok, %{id: id_ok}} =
+        Vuelo.publicar(%{
+          "aerolinea" => "AR",
+          "numero_vuelo" => id_ok,
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Boeing 737",
+          "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 3}
+        })
 
-      Vuelo.publicar(%{
-        "id" => id_no,
-        "origen" => "EZE",
-        "destino" => "MAD",
-        "tipo_avion" => "Boeing 737",
-        "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000,
-        "asientos" => %{"ventana" => 1}
-      })
+      {:ok, %{id: id_no}} =
+        Vuelo.publicar(%{
+          "aerolinea" => "AR",
+          "numero_vuelo" => id_no,
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Boeing 737",
+          "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 1}
+        })
 
       catalogo = Vuelo.listar(%{min_ventana: 2})
       ids = Enum.map(catalogo.vuelos_activos, & &1.id)
@@ -752,10 +829,110 @@ defmodule LevantarVuelo.VueloTest do
     end
   end
 
+  # ============================================================================
+  # Publicación idempotente (aerolínea + número de vuelo + fecha y hora)
+  # ============================================================================
+
+  defp numero_unico, do: "AR-PUB-#{System.unique_integer([:positive])}"
+
+  describe "Publicación idempotente" do
+    test "un reintento con los mismos datos devuelve el mismo vuelo sin crear otro grupo" do
+      params = params_vuelo(numero_unico(), %{"ventana" => 2})
+
+      assert {:ok, vuelo} = Vuelo.publicar(params)
+      assert {:ok, :ya_publicado, reintento} = Vuelo.publicar(params)
+      assert reintento.id == vuelo.id
+      assert length(replicas(vuelo.id)) == Vuelo.raft_config(:cluster_size)
+    end
+
+    test "números de vuelo distintos son vuelos distintos" do
+      assert {:ok, vuelo_a} = Vuelo.publicar(params_vuelo(numero_unico(), %{"ventana" => 1}))
+      assert {:ok, vuelo_b} = Vuelo.publicar(params_vuelo(numero_unico(), %{"ventana" => 1}))
+      assert vuelo_a.id != vuelo_b.id
+    end
+
+    test "el reintento se reconoce aunque ya se hayan vendido asientos" do
+      params = params_vuelo(numero_unico(), %{"ventana" => 2, "pasillo" => 1})
+      {:ok, vuelo} = Vuelo.publicar(params)
+      {:ok, _compra} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+
+      assert {:ok, :ya_publicado, reintento} = Vuelo.publicar(params)
+      assert reintento.disponibles.ventana == 1
+      assert reintento.asientos_iniciales == %{ventana: 2, pasillo: 1, entre_asientos: 0}
+    end
+
+    test "el mismo vuelo con otros asientos u otro tiempo de oferta es un conflicto" do
+      params = params_vuelo(numero_unico(), %{"ventana" => 2})
+      {:ok, _} = Vuelo.publicar(params)
+
+      assert {:error, :vuelo_ya_existe} =
+               Vuelo.publicar(Map.put(params, "asientos", %{"ventana" => 3}))
+
+      assert {:error, :vuelo_ya_existe} =
+               Vuelo.publicar(Map.put(params, "tiempo_oferta_ms", 60_000))
+    end
+
+    test "el reintento de un vuelo que ya cerró se resuelve con el histórico" do
+      params = params_vuelo(numero_unico(), %{"ventana" => 1})
+      {:ok, vuelo} = Vuelo.publicar(params)
+
+      # La compra del último asiento cierra el vuelo
+      {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+      esperar(fn -> Vuelo.donde_esta(vuelo.id) == :error end)
+
+      assert {:ok, :ya_publicado, reintento} = Vuelo.publicar(params)
+      assert reintento.id == vuelo.id
+      assert reintento.estado == :agotado
+    end
+  end
+
+  # Corre `fun` con otra configuración de Raft y después restaura la original
+  defp con_config_raft(cambios, fun) do
+    original = Application.get_env(:levantar_vuelo, :raft, [])
+    Application.put_env(:levantar_vuelo, :raft, Keyword.merge(original, cambios))
+
+    try do
+      fun.()
+    after
+      Application.put_env(:levantar_vuelo, :raft, original)
+    end
+  end
+
+  describe "Nodos para las réplicas (regla 10)" do
+    test "sin tantos nodos conectados como réplicas, publicar responde :no_disponible y no crea nada" do
+      # Los tests corren en un solo nodo: con réplicas en nodos distintos no alcanzan para 3
+      numero = "AR-NODOS-#{System.unique_integer([:positive])}"
+
+      con_config_raft([mismo_nodo: false, cluster_size: 3], fn ->
+        assert Node.list() == []
+
+        assert {:error, :no_disponible} =
+                 Vuelo.publicar(params_vuelo(numero, %{"ventana" => 1}))
+      end)
+
+      assert Vuelo.donde_esta(id_de(numero)) == :error
+      assert replicas(id_de(numero)) == []
+
+      # Cuando haya nodos, el mismo vuelo se puede publicar: el intento fallido no dejó rastro
+      assert {:ok, _} = Vuelo.publicar(params_vuelo(numero, %{"ventana" => 1}))
+    end
+
+    test "con tantos nodos como réplicas publica: un solo nodo alcanza para cluster_size 1" do
+      numero = "AR-NODOS-UNO-#{System.unique_integer([:positive])}"
+
+      con_config_raft([mismo_nodo: false, cluster_size: 1], fn ->
+        assert {:ok, vuelo} = Vuelo.publicar(params_vuelo(numero, %{"ventana" => 2}))
+        assert [pid] = replicas(vuelo.id)
+        assert rol(pid) == :leader
+        assert {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+      end)
+    end
+  end
+
   describe "Réplicas Raft" do
     test "publicar/1 responde con el grupo formado: una líder y el resto seguidoras" do
       vuelo_id = "VUE-RAFT-PUB-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
 
       roles = replicas(vuelo_id) |> Enum.map(&rol/1) |> Enum.frequencies()
       assert roles[:leader] == 1
@@ -767,7 +944,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "una compra que llega a una seguidora se redirige y se confirma en la líder" do
       vuelo_id = "VUE-RAFT-REDIR-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
 
       seguidora = Enum.find(replicas(vuelo_id), &(rol(&1) == :follower))
       assert {:ok, compra} = Vuelo.reservar(seguidora, "ana", "ventana", "k-redir")
@@ -781,7 +958,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "si se cae la líder, se elige otra y el vuelo sigue vendiendo sin perder compras" do
       vuelo_id = "VUE-RAFT-CAIDA-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}))
       {:ok, compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-antes")
 
       lider_vieja = lider(vuelo_id)
@@ -798,7 +975,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "una réplica reiniciada nace en recovering y se pone al día con la líder" do
       vuelo_id = "VUE-RAFT-RECOV-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}))
       {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
 
       seguidora = Enum.find(replicas(vuelo_id), &(rol(&1) == :follower))
@@ -823,7 +1000,7 @@ defmodule LevantarVuelo.VueloTest do
       :pg.join(:pg, :cluster_eventos, self())
       vuelo_id = "VUE-RAFT-VENCE-#{System.unique_integer([:positive])}"
 
-      {:ok, _} =
+      {:ok, %{id: vuelo_id}} =
         Vuelo.publicar(
           params_vuelo(vuelo_id, %{"ventana" => 3})
           |> Map.put("tiempo_oferta_ms", 300)
@@ -839,7 +1016,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "listar/1 muestra un solo registro por vuelo aunque tenga varias réplicas" do
       vuelo_id = "VUE-RAFT-LISTA-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
 
       ids = Enum.map(Vuelo.listar().vuelos_activos, & &1.id)
       assert Enum.count(ids, &(&1 == vuelo_id)) == 1
@@ -847,7 +1024,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "una selección inválida se rechaza sin anotarse en el log" do
       vuelo_id = "VUE-RAFT-VALID-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
       largo_antes = length(:sys.get_state(lider(vuelo_id)).raft.log)
 
       assert {:error, :asientos_invalidos} = Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 0})

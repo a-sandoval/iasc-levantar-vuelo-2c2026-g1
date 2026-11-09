@@ -9,6 +9,7 @@
 - Reglas nuevas en la sección 3: validación antes de anotar en el log (7), recreación de réplicas faltantes del plan v1 (8), `listar/1` sin duplicados del plan v1 (9) y réplicas de un vuelo en nodos distintos (10).
 - Se recuperan del plan v1 tres puntos que se habían perdido en v2: el vencimiento manejado por la líder con reprogramación al cambiar de líder (regla 4), la guardia anti-zombies al cerrar (regla 5) y la redirección a la líder con reintentos (regla 11).
 - Los RPC entre réplicas se homogeneizan como el efecto `{:cast, peer, rpc}`, ejecutado con `GenServer.cast/2`.
+- Regla 10: publicar exige `RAFT_CLUSTER_SIZE` nodos conectados; si no los hay, responde `503` en lugar de crear el vuelo con menos réplicas. Sin distribución, `RAFT_CLUSTER_SIZE` vale 1 por defecto.
 
 ## Objetivo
 
@@ -101,7 +102,11 @@ La arquitectura mantiene intacto a [`LevantarVuelo.Vuelo.Core`](../lib/levantar_
 10. **Réplicas de un mismo vuelo en nodos distintos:**
     - `publicar/1` elige los nodos con `[node() | Enum.take_random(Node.list(), n - 1)]`, como en el plan v1. `Node.list/0` no incluye al nodo local ni repite nodos, así que las réplicas quedan siempre en nodos distintos, y la réplica local es la que se postula primero.
     - Dos réplicas del mismo vuelo en un mismo nodo no suman tolerancia a fallos: si ese nodo se cae, se pierden las dos a la vez.
-    - Si hay menos nodos conectados que `RAFT_CLUSTER_SIZE`, se crea una réplica por nodo disponible (por ejemplo, 2 nodos $\to$ 2 réplicas). En ese caso el vuelo no tolera caídas, y se documenta como límite.
+    - Si hay menos nodos conectados que `RAFT_CLUSTER_SIZE`, `publicar/1` no crea ninguna réplica y responde `{:error, :no_disponible}` (`503`). Motivos:
+      - **Sin disco, las réplicas reemplazan al almacenamiento estable.** Raft asume que `current_term`, `voted_for` y el log se guardan en disco antes de responder un RPC. Nosotros no tenemos disco: lo que garantiza que una compra confirmada no se pierda es que esté en la memoria de una mayoría de réplicas en nodos distintos, con el supuesto de que nunca pierde la memoria más de una minoría a la vez (el mismo de *Viewstamped Replication*). Un grupo más chico no cumple ese supuesto: con 1 réplica, la única copia de las compras está en un proceso, y si se cae, el supervisor la reinicia en `recovering` sin líder que la ponga al día.
+      - **El grupo tiene que ser el mismo para todos.** En Raft la lista de réplicas es fija y conocida; no sale de quién está conectado. Si cada lado de una partición armara el grupo con los nodos que ve, podrían quedar dos grupos para el mismo vuelo (con el mismo `id`, que sale de aerolínea, número y fecha y hora), cada uno con su líder y su cupo. Exigiendo los $N$ nodos, el lado aislado no puede publicar.
+      - El costo: con un nodo caído no se pueden publicar vuelos nuevos (los ya publicados siguen vendiendo mientras tengan mayoría). Es coherente con tratar el cupo como CP.
+    - Sin distribución (`mix run` suelto, sin `CLUSTER_NODES` ni `--sname`), `RAFT_CLUSTER_SIZE` vale 1 por defecto: no puede haber otro nodo, y así se puede seguir usando la aplicación en un solo nodo, sabiendo que ahí cada vuelo tiene una sola réplica y no tolera caídas. Con distribución, el valor por defecto sigue siendo 3.
     - Excepción para `mix test` (un solo nodo): una opción de configuración permite crear las $N$ réplicas en el mismo nodo, identificadas como `{node(), número_de_réplica}`, para poder probar caídas de réplicas.
 11. **Redirección a la líder con reintentos (como en el plan v1):**
     - Cada réplica se une en `:pg` al grupo del vuelo (`{:vuelo, id}`, con las $N$ réplicas) y a uno propio (`{:vuelo, id, me}`), para que la fachada y la líder puedan encontrar a una réplica puntual.
@@ -189,9 +194,9 @@ sequenceDiagram
 
 ### Componente 3: Actor de Vuelo (`LevantarVuelo.Vuelo` y `VuelosSupervisor`)
 #### [MODIFY] [runtime.exs](../config/runtime.exs)
-- Añadir `RAFT_CLUSTER_SIZE` (default `3`), `RAFT_HEARTBEAT_MS` (`50`), `RAFT_ELECTION_MIN_MS` (`150`) y `RAFT_ELECTION_MAX_MS` (`300`).
+- Añadir `RAFT_CLUSTER_SIZE` (default `3` con distribución, `1` sin distribución; regla 10), `RAFT_HEARTBEAT_MS` (`50`), `RAFT_ELECTION_MIN_MS` (`150`) y `RAFT_ELECTION_MAX_MS` (`300`).
 #### [MODIFY] [vuelos_supervisor.ex](../lib/levantar_vuelo/vuelos_supervisor.ex)
-- `iniciar_vuelo_en_cluster(peers, attrs)`: levanta las $N$ réplicas en `peers` (todas en `recovering: true`), y recién cuando están todas creadas envía `:arranque_inicial` a cada pid, con `postularse: true` para la réplica local, que gana la elección inicial en $\sim 10\text{ ms}$. Devuelve los pids para que `publicar/1` espere la confirmación del `:no_op` (o detenga las réplicas y responda `503` si vence el timeout).
+- `iniciar_vuelo_en_cluster(peers, attrs)`: si no hay `RAFT_CLUSTER_SIZE` nodos conectados, responde `{:error, :no_disponible}` sin crear nada (regla 10). Si los hay, levanta las $N$ réplicas en `peers` (todas en `recovering: true`), y recién cuando están todas creadas envía `:arranque_inicial` a cada pid, con `postularse: true` para la réplica local, que gana la elección inicial en $\sim 10\text{ ms}$. Devuelve los pids para que `publicar/1` espere la confirmación del `:no_op` (o detenga las réplicas y responda `503` si vence el timeout).
 #### [MODIFY] [vuelo.ex](../lib/levantar_vuelo/vuelo.ex)
 - Mantener `use GenServer, restart: :transient`.
 - Registro en `VuelosRegistry` con clave `{to_string(id), me}`.
@@ -199,7 +204,7 @@ sequenceDiagram
 - `enviar_a_replica/3` con recreación de la réplica faltante en nodos conectados (regla 8).
 - Validación de forma de la compra en la líder antes de `Raft.propose/2` (regla 7).
 - `listar/1` agrupando por `vuelo.id` con la mayor `version` y filtrando históricos (regla 9).
-- `publicar/1` eligiendo un nodo distinto para cada réplica, con la excepción configurable para `mix test` (regla 10).
+- `publicar/1` eligiendo un nodo distinto para cada réplica, con la excepción configurable para `mix test`, y respondiendo `503` si no hay nodos suficientes (regla 10).
 - `publicar/1` fijando `publicado_en` y `vence_en` en los `attrs`; timer de vencimiento solo en la líder, reprogramado al asumir y cancelado al perder el liderazgo (regla 4).
 - Guardia anti-zombies en `:election_timeout` contra `VuelosHistoricos` y manejo de `:vuelo_cerrado_en_historico` (regla 5).
 - `comprar/4` siguiendo `{:redirect, leader_id}` con reintentos de espera creciente y `503` al agotarlos; grupos `:pg` `{:vuelo, id}` y `{:vuelo, id, me}` (regla 11).
@@ -211,11 +216,11 @@ sequenceDiagram
 #### [NEW] `test/levantar_vuelo/raft_test.exs`
 - Pruebas unitarias puras de `LevantarVuelo.Raft` (elección, split vote, resolución de conflictos en el log, avance de `commit_index` para $N = 1, 3, 5$ (como en el plan v1), `:no_op` al asumir, bloqueo de voto con `recovering: true` o `leader_id` conocido, step-down de líder aislado, replicación `AppendEntries`, reconstrucción desde `term: 0, log: []`, salida de `recovering` solo por `:arranque_inicial` o por `AppendEntries` de una líder, y que una réplica en `recovering` no sale de ese estado por respuestas de pares en el término 0).
 #### [MODIFY] [vuelo_test.exs](../test/levantar_vuelo/vuelo_test.exs) y [reconciler_test.exs](../test/levantar_vuelo/store/reconciler_test.exs)
-- Quitar referencias a `VuelosRespaldo` y sumar pruebas de integración Multi-Raft (redirección Follower $\to$ Líder, caída del Líder y nueva elección con `:no_op`, Handshake de Startup tras reinicio `:transient`, `publicar/1` que responde recién con líder y `:no_op` confirmado (o `503` si no arranca una mayoría), rechazo `503` en líder aislado, cierre coordinado, compra con selección inválida rechazada con `400` sin anotarse en el log, `listar/1` con un solo registro por vuelo, recreación de una réplica faltante en `recovering`, vencimiento del vuelo aunque la líder se caiga antes de expirar, réplica desconectada que termina al encontrar el vuelo en históricos, y compra que llega a una seguidora y se confirma en la líder).
+- Quitar referencias a `VuelosRespaldo` y sumar pruebas de integración Multi-Raft (redirección Follower $\to$ Líder, caída del Líder y nueva elección con `:no_op`, Handshake de Startup tras reinicio `:transient`, `publicar/1` que responde recién con líder y `:no_op` confirmado (o `503` si no arranca una mayoría), rechazo `503` en líder aislado, cierre coordinado, compra con selección inválida rechazada con `400` sin anotarse en el log, `listar/1` con un solo registro por vuelo, recreación de una réplica faltante en `recovering`, vencimiento del vuelo aunque la líder se caiga antes de expirar, réplica desconectada que termina al encontrar el vuelo en históricos, compra que llega a una seguidora y se confirma en la líder, y `publicar/1` que responde `503` sin crear réplicas si faltan nodos (regla 10)).
 #### [MODIFY] [decisiones-de-diseno.md](decisiones-de-diseno.md) y [DIAGRAMAS.md](../diagramas/DIAGRAMAS.md)
 
 ---
 
 ## Plan de Verificación
 1. **Suite ExUnit:** `mix test` (100% en verde).
-2. **Clúster Docker (3 nodos):** `./scripts/cluster_test.sh`, `./scripts/caida.sh` y `./scripts/cluster_resiliencia.sh`.
+2. **Clúster Docker (3 nodos):** `./scripts/cluster_test.sh`, `./scripts/caida.sh` y `./scripts/cluster_resiliencia.sh` (que también verifica que, con un nodo caído, publicar responde `503`).

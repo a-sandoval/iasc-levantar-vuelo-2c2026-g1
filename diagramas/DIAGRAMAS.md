@@ -132,7 +132,7 @@ sequenceDiagram
     participant SseReg2 as Nodo 2: SseRegistry
     actor ClienteSSE as Usuario en Nodo 2 (SSE)
 
-    Aerolinea->>Router1: POST /vuelos (id, ruta, fechas, cupos, tiempo_oferta)
+    Aerolinea->>Router1: POST /vuelos (aerolínea, número, ruta, fecha, cupos, tiempo_oferta)
     Router1->>VueloMod: publicar(params)
     VueloMod->>VueloMod: publicado_en y vence_en (una sola vez)
     VueloMod->>R1: VuelosSupervisor: iniciar réplica local (recovering)

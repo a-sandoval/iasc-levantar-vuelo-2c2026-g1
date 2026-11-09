@@ -51,8 +51,11 @@ done
 # ------------------------------------------------------------------------------
 echo -e "\n=== 1. Concurrencia Cruzada Multi-Nodo (3 nodos comprando en paralelo) ==="
 echo "Publicando vuelo $VUELO_CARRERA en Nodo 1 con 9 asientos..."
-curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_CARRERA\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"B737\", \"fecha_hora\": \"2026-11-20T10:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 9}}" | jq .
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_CARRERA\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"B737\", \"fecha_hora\": \"2026-11-20T10:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 9}}")
+echo "$RESPUESTA" | jq .
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_CARRERA=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo "Lanzando compras concurrentes de 3 asientos desde Nodo 1, Nodo 2 y Nodo 3..."
 curl -s -X POST "$N1/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u1\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
@@ -81,17 +84,31 @@ fi
 # 2. Caída y Restauración de Contenedor Docker (Anti-Entropy Catch-Up)
 # ------------------------------------------------------------------------------
 echo -e "\n=== 2. Caída y Restauración de Contenedor Docker (Catch-Up Anti-Entropy) ==="
+# El vuelo se publica antes de la caída: publicar exige los 3 nodos (una réplica en cada uno)
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_PARTICION\", \"origen\": \"COR\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-05T12:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}")
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_PARTICION=$(echo "$RESPUESTA" | jq -r .vuelo.id)
+
 echo "Deteniendo contenedor nodo3..."
 docker stop nodo3 > /dev/null
+
+echo "Con nodo3 caído no se puede publicar un vuelo nuevo (faltan nodos para sus 3 réplicas)..."
+HTTP_PUB=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_PARTICION-SIN-NODOS\", \"origen\": \"COR\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-05T12:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}")
+
+if [ "$HTTP_PUB" = "503" ]; then
+  echo "[OK] Sin los 3 nodos, publicar responde 503 en lugar de crear un vuelo con menos réplicas."
+else
+  echo "[FALLA] Publicar con nodo3 caído respondió $HTTP_PUB (se esperaba 503)."
+  exit 1
+fi
 
 echo "Generando alerta y cerrando vuelo en Nodo 1 y Nodo 2 mientras nodo3 esta caido..."
 curl -s -X POST "$N1/alertas" -H "Content-Type: application/json" \
   -d "{\"usuario_id\": \"$USR_PART\", \"origen\": \"COR\", \"destino\": \"BRC\", \"fecha_inicio\": \"2026-12-01\", \"fecha_fin\": \"2026-12-10\"}" | jq .
 
-curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_PARTICION\", \"origen\": \"COR\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-05T12:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 1}}" > /dev/null
-
-# Comprar el único asiento desde nodo2 para cerrarlo
+# Comprar el único asiento desde nodo2 para cerrarlo (2 de 3 réplicas siguen siendo mayoría)
 curl -s -X POST "$N2/reservas" -H "Content-Type: application/json" \
   -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_remoto\", \"tipo_asiento\": \"ventana\"}" > /dev/null
 
@@ -145,8 +162,10 @@ curl -s -X POST "$N1/alertas" -H "Content-Type: application/json" \
   -d "{\"usuario_id\": \"$USR_MIGRA\", \"origen\": \"SCL\", \"destino\": \"MIA\", \"fecha_inicio\": \"2026-11-01\", \"fecha_fin\": \"2026-11-30\"}" > /dev/null
 
 echo "Publicando vuelo mientras $USR_MIGRA esta offline..."
-curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_MIGRACION\", \"origen\": \"SCL\", \"destino\": \"MIA\", \"tipo_avion\": \"B787\", \"fecha_hora\": \"2026-11-10T08:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 5}}" > /dev/null
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_MIGRACION\", \"origen\": \"SCL\", \"destino\": \"MIA\", \"tipo_avion\": \"B787\", \"fecha_hora\": \"2026-11-10T08:00\", \"tiempo_oferta_ms\": 60000, \"asientos\": {\"ventana\": 5}}")
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_MIGRACION=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 sleep 0.5
 
@@ -236,8 +255,10 @@ fallar() {
 
 VUELO_LIDER="VUE-LIDER-$S"
 echo "Publicando vuelo $VUELO_LIDER en Nodo 1 con 10 ventanas (3 réplicas, una por nodo)..."
-curl -s -o /dev/null -X POST "$N1/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_LIDER\", \"origen\": \"EZE\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-15T09:00\", \"tiempo_oferta_ms\": 180000, \"asientos\": {\"ventana\": 10}}"
+RESPUESTA=$(curl -s -X POST "$N1/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_LIDER\", \"origen\": \"EZE\", \"destino\": \"BRC\", \"tipo_avion\": \"A320\", \"fecha_hora\": \"2026-12-15T09:00\", \"tiempo_oferta_ms\": 180000, \"asientos\": {\"ventana\": 10}}")
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_LIDER=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 [ "$(comprar_con_reintentos "$N2" ana)" = "200" ] || fallar "ana no pudo comprar antes de la caída."
 [ "$(comprar_con_reintentos "$N3" beto)" = "200" ] || fallar "beto no pudo comprar antes de la caída."

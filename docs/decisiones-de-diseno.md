@@ -99,6 +99,15 @@ Antes de terminar, la líder manda un último mensaje con lo confirmado para que
 - Las claves viajan en el estado del vuelo y quedan en el histórico al cerrar, así que el reintento de una compra confirmada sigue devolviendo la compra original aunque el vuelo ya se haya agotado o vencido.
 - Con réplicas (decisión 16), el servidor también reintenta por su cuenta: si la líder cae mientras un pedido espera, le pide la compra a la nueva líder. Para que ese reintento interno no compre dos veces, usa siempre una clave: la del cliente o, si no mandó ninguna, el identificador de la compra generado al recibir el pedido. Un reintento del cliente sin clave, en cambio, es una compra nueva.
 
+**Publicación.** La publicación también se puede reintentar sin dejar dos vuelos a la venta, pero sin clave aparte: la clave es el vuelo mismo.
+
+- Un vuelo se identifica por aerolínea, número de vuelo y fecha y hora de salida (`aerolinea`, `numero_vuelo` y `fecha_hora`, obligatorios al publicar). Aerolínea y número no distinguen mayúsculas ni espacios en los extremos. Su formato no se valida (el enunciado no lo pide): la unicidad depende de que la aerolínea mande siempre el mismo código, por ejemplo `AR` + `1234`; `AR` + `AR1234` sería otro vuelo.
+- El `id` es interno: se deriva de esos tres datos (`VUE-` más 16 caracteres de su SHA-256, `Vuelo.id_para/3`). Si el pedido trae un `id`, se ignora. El mismo vuelo da el mismo `id` en cualquier nodo, así que un reintento choca con la verificación de existencia, contra los vuelos activos y el histórico.
+- Si el vuelo ya existe con los mismos datos (origen, destino, tipo de avión, tiempo de oferta y asientos con que se publicó), se responde 200 con el vuelo existente, sin crear réplicas ni volver a notificar. Se comparan los asientos iniciales (`asientos_iniciales`) y no los disponibles, que bajan con las compras.
+- Si existe con otros datos, se rechaza con conflicto (409, `vuelo_ya_existe`). Si está activo pero sin líder que responda, no se puede comparar y se responde 503 para que reintente.
+- Como el `id` lo asigna el sistema, el cliente lo toma de la respuesta de `POST /vuelos`, o busca el vuelo con `GET /vuelos?aerolinea=...&numero_vuelo=...`.
+- Límite conocido: dos publicaciones del mismo vuelo que llegan al mismo tiempo a nodos distintos pueden pasar las dos la verificación antes de que existan las réplicas de la otra. Es un caso muy de borde y no se coordina.
+
 ## 8. Alertas guardadas, por ruta y rango de fechas
 
 **Decisión.** Una alerta se crea con `POST /alertas` y guarda usuario, origen, destino, fecha de inicio y fecha de fin. Un vuelo coincide con una alerta si la ruta es la misma y su fecha cae dentro del rango.
@@ -210,20 +219,20 @@ Los vuelos activos no viajan por este almacén: su estado vive en las réplicas 
 
 **Cómo funciona.**
 
-1. **Publicación.** `publicar/1` elige un nodo distinto para cada réplica, empezando por el propio. Si hay menos nodos que réplicas, crea una por nodo disponible. Crea todas las réplicas, les manda `:arranque_inicial` y responde recién cuando hay líder y la mayoría confirmó su primera entrada. Si no lo logra en un segundo, detiene las réplicas y responde 503.
+1. **Publicación.** `publicar/1` elige un nodo distinto para cada réplica, empezando por el propio. Si no hay tantos nodos conectados como réplicas, no crea nada y responde 503. Crea todas las réplicas, les manda `:arranque_inicial` y responde recién cuando hay líder y la mayoría confirmó su primera entrada. Si no lo logra en un segundo, detiene las réplicas y responde 503.
 2. **Compra.** La fachada le pide la compra a cualquier réplica. Si es seguidora, responde con quién es la líder y la fachada le repite el pedido; si hay una elección en curso, reintenta con espera creciente. La líder valida la forma del pedido antes de anotarlo en el log (lo que entra al log lo aplican todas las réplicas, así que nunca puede ser algo que haga fallar a `Core`), lo replica y responde cuando la mayoría lo tiene. El cupo, la idempotencia y el vencimiento se deciden al aplicar la entrada, igual en todas las réplicas.
 3. **Elección.** Cada réplica tiene un timer de elección al azar (150 a 300 ms). Si no tiene noticias de la líder, se postula; gana con la mayoría de los votos. La nueva líder anota una entrada vacía (`:no_op`) para confirmar lo que dejó pendiente la anterior.
 4. **Líder aislada.** Si en una ventana no le responde la mayoría, deja de ser líder y responde 503 a quienes esperaban, en lugar de dejarlos colgados.
 5. **Réplica reiniciada.** El supervisor la reinicia con los mismos datos. Nace vacía y en `recovering`: no vota ni se postula hasta que la líder le manda todo el log y queda al día. Solo las réplicas recién creadas al publicar reciben `:arranque_inicial` y pueden votar desde el principio; una réplica reiniciada nunca lo recibe, porque ese aviso no viaja en sus datos.
 6. **Nodo que vuelve.** Si la réplica de un nodo conectado falta hace más de un segundo (el nodo se cayó y volvió vacío), la líder la vuelve a crear allí, en `recovering`.
 
-**Configuración.** `RAFT_CLUSTER_SIZE` (réplicas por vuelo, 3), `RAFT_HEARTBEAT_MS` (50), `RAFT_ELECTION_MIN_MS` (150) y `RAFT_ELECTION_MAX_MS` (300). En los tests, las réplicas de un vuelo se crean todas en el mismo nodo para poder probar caídas.
+**Configuración.** `RAFT_CLUSTER_SIZE` (réplicas por vuelo: 3, o 1 si el nodo corre sin distribución), `RAFT_HEARTBEAT_MS` (50), `RAFT_ELECTION_MIN_MS` (150) y `RAFT_ELECTION_MAX_MS` (300). En los tests, las réplicas de un vuelo se crean todas en el mismo nodo para poder probar caídas.
 
 **Consecuencias y límites.**
 
 - **Tolerancia.** Con 3 réplicas, un vuelo sigue vendiendo si cae una; con 5, si caen dos. Si se pierde la mayoría a la vez, el vuelo deja de vender (CP: nunca vende de más) y, como no tiene memoria en disco, sus compras se pierden.
 - **Réplica en recovering y caída de la líder.** Si una réplica se reinicia y la líder se cae antes de ponerla al día, quedan dos procesos vivos pero uno solo puede votar: equivale a perder 2 de 3 réplicas. No hay líder, las compras responden 503 y el vuelo **tampoco vence** (el timer de vencimiento solo corre en la líder), así que no escribe el histórico ni avisa el cierre, y no se recupera solo. La ventana es corta (hasta que la líder sincroniza a la réplica); con 5 réplicas hacen falta tres fallas casi simultáneas.
-- **Menos nodos que réplicas.** Se crea una réplica por nodo disponible: con 2 nodos, el vuelo tiene 2 réplicas y no tolera caídas.
+- **Menos nodos que réplicas.** Publicar responde 503: con un nodo caído no se publican vuelos nuevos, aunque los ya publicados siguen vendiendo mientras tengan mayoría. Sin disco, las réplicas en nodos distintos son las que reemplazan al almacenamiento estable de Raft, y el grupo tiene que ser fijo, no armado con los nodos que se ven; un grupo más chico tampoco evitaría que cada lado de una partición publique el mismo vuelo. Sin distribución (`mix run` suelto) cada vuelo tiene una sola réplica y no tolera caídas.
 - **Costo de cada compra.** Una compra espera un viaje de ida y vuelta a la mayoría de las réplicas. Las compras rechazadas (sin cupo, clave en conflicto) también pasan por el log.
 - **Sin cambio de réplicas en caliente.** No se agregan ni quitan réplicas a un vuelo activo. Para escalar, los vuelos nuevos se reparten entre los nodos disponibles; los vuelos duran minutos.
 

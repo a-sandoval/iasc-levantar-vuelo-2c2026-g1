@@ -2,8 +2,10 @@
 # Comprador para la prueba de concurrencia: espera a que se publique el vuelo y repite
 # su pedido sin parar hasta que el vuelo cierra o ya no queda nada de lo que busca.
 #
-# Uso: ./scripts/carrera_comprador.sh NOMBRE VUELO_ID [PEDIDO] [HOST]
+# Uso: ./scripts/carrera_comprador.sh NOMBRE NUMERO_VUELO [PEDIDO] [HOST]
 #
+#   NUMERO_VUELO: número del vuelo, de la aerolínea CARRERA. El comprador lo busca en el
+#                 catálogo para conocer su id, que asigna el sistema al publicar.
 #   PEDIDO: qué asientos pide en cada compra (por defecto 1).
 #     - Un número N: N asientos sin preferencia de tipo.
 #     - Una lista tipo:cantidad separada por comas, con los tipos ventana, pasillo,
@@ -17,9 +19,9 @@
 #
 # Abrir una consola por comprador y después publicar con carrera_publicar.sh.
 
-USO="Uso: carrera_comprador.sh NOMBRE VUELO_ID [PEDIDO] [HOST]"
+USO="Uso: carrera_comprador.sh NOMBRE NUMERO_VUELO [PEDIDO] [HOST]"
 NOMBRE="${1:?$USO}"
-VUELO_ID="${2:?$USO}"
+NUMERO_VUELO="${2:?$USO}"
 PEDIDO="${3:-1}"
 HOST="${4:-http://localhost:4000}"
 
@@ -94,9 +96,13 @@ if [ "$(total_pedido)" -eq 0 ]; then
   exit 1
 fi
 
-echo "[$NOMBRE] Esperando a que se publique el vuelo $VUELO_ID en $HOST (pedido: $(describir_pedido)) ..."
-until curl -s "$HOST/vuelos/$VUELO_ID" | grep -q '"origen_datos":"memoria_activa"'; do
+echo "[$NOMBRE] Esperando a que se publique el vuelo $NUMERO_VUELO en $HOST (pedido: $(describir_pedido)) ..."
+VUELO_ID=""
+until [ -n "$VUELO_ID" ]; do
   sleep 0.05
+  # El id del vuelo activo con ese número (el primer "id" de vuelos_activos)
+  VUELO_ID=$(curl -s "$HOST/vuelos?aerolinea=CARRERA&numero_vuelo=$NUMERO_VUELO" |
+    grep -o '"vuelos_activos":\[{[^]]*' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
 done
 
 echo "[$NOMBRE] Vuelo publicado: comprando"

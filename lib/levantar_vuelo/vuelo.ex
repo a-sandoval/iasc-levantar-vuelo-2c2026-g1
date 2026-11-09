@@ -63,8 +63,19 @@ defmodule LevantarVuelo.Vuelo do
   levanta las réplicas y espera a que el grupo tenga líder con su `:no_op` confirmado. Recién
   entonces emite el evento al bus SSE. Si no se forma un grupo con mayoría a tiempo, detiene
   las réplicas y responde `{:error, :no_disponible}`.
+
+  Un vuelo se identifica por aerolínea, número de vuelo y fecha y hora de salida. El `id` es
+  interno: se deriva de esa clave (ver `id_para/3`) y se ignora cualquier `id` que mande el
+  cliente. Así la publicación se puede reintentar sin duplicar el vuelo:
+
+    * Si el vuelo ya existe (activo o en el histórico) con los mismos datos, devuelve
+      `{:ok, :ya_publicado, vuelo}` sin crear nada ni volver a emitir el evento.
+    * Si existe con otros datos, responde `{:error, :vuelo_ya_existe}`.
+    * Si existe pero no hay líder que responda, no se puede comparar: `{:error, :no_disponible}`.
   """
   def publicar(params) when is_map(params) do
+    aerolinea = params["aerolinea"] || params[:aerolinea]
+    numero_vuelo = params["numero_vuelo"] || params[:numero_vuelo]
     origen = params["origen"] || params[:origen]
     destino = params["destino"] || params[:destino]
     tipo_avion = params["tipo_avion"] || params[:tipo_avion]
@@ -72,63 +83,118 @@ defmodule LevantarVuelo.Vuelo do
     asientos = params["asientos"] || params[:asientos]
     tiempo_oferta_ms = params["tiempo_oferta_ms"] || params[:tiempo_oferta_ms]
 
-    if is_binary(origen) and origen != "" and
-         is_binary(destino) and destino != "" and
-         is_binary(tipo_avion) and tipo_avion != "" and
-         is_binary(fecha_hora) and fecha_hora != "" and
+    if texto?(aerolinea) and texto?(numero_vuelo) and
+         texto?(origen) and texto?(destino) and texto?(tipo_avion) and texto?(fecha_hora) and
          asientos_validos?(asientos) and
          is_integer(tiempo_oferta_ms) and tiempo_oferta_ms > 0 do
-      id =
-        case params["id"] || params[:id] do
-          val when is_binary(val) and val != "" -> val
-          _ -> generar_id()
+      id = id_para(aerolinea, numero_vuelo, fecha_hora)
+
+      if fecha_hora_valida?(fecha_hora) do
+        case vuelo_existente(id) do
+          :no_existe ->
+            crear_vuelo(params, id, tiempo_oferta_ms)
+
+          {:existe, vuelo} ->
+            if misma_publicacion?(vuelo, Core.new(Map.put(params, :id, id))),
+              do: {:ok, :ya_publicado, vuelo},
+              else: {:error, :vuelo_ya_existe}
+
+          # Activo pero sin líder que responda: no se puede comparar, que reintente
+          :existe_sin_estado ->
+            {:error, :no_disponible}
         end
-
-      cond do
-        not fecha_hora_valida?(fecha_hora) ->
-          {:error, :fecha_invalida}
-
-        donde_esta(id) != :error ->
-          {:error, :vuelo_ya_existe}
-
-        match?({:ok, _}, VuelosHistoricos.obtener(id)) ->
-          {:error, :vuelo_ya_existe}
-
-        true ->
-          # Datos no deterministas fijados una sola vez, en la frontera: viajan en los attrs
-          # de todas las réplicas, así un reinicio no vuelve a empezar la oferta.
-          publicado_en = System.system_time(:millisecond)
-
-          vuelo_params =
-            params
-            |> Map.put("id", id)
-            |> Map.put(:id, id)
-            |> Map.put(:publicado_en, publicado_en)
-            |> Map.put(:vence_en, publicado_en + tiempo_oferta_ms)
-
-          case VuelosSupervisor.iniciar_vuelo_en_cluster(vuelo_params, self()) do
-            {:ok, replicas} ->
-              case esperar_lider(id, replicas) do
-                :ok ->
-                  # Con ofertas muy cortas el vuelo puede haber cerrado: se resuelve vía histórico
-                  with {:ok, _origen_datos, estado_vuelo} <- obtener(id) do
-                    evento_vuelo = Map.put(estado_vuelo, :publicado_en, publicado_en)
-                    SseDispatcher.publicar_evento({:vuelo_publicado, evento_vuelo})
-                    {:ok, estado_vuelo}
-                  end
-
-                {:error, motivo} ->
-                  detener_replicas(replicas)
-                  {:error, motivo}
-              end
-
-            {:error, reason} ->
-              {:error, reason}
-          end
+      else
+        {:error, :fecha_invalida}
       end
     else
       {:error, :parametros_invalidos}
     end
+  end
+
+  @doc """
+  El `id` interno del vuelo con esa aerolínea, número y fecha y hora de salida: `VUE-` más 16
+  caracteres del SHA-256 de la clave. Es el mismo en cualquier nodo, así que un reintento cae
+  siempre sobre el mismo vuelo. Aerolínea y número no distinguen mayúsculas ni espacios en los
+  extremos.
+  """
+  def id_para(aerolinea, numero_vuelo, fecha_hora) do
+    clave = {normalizar(aerolinea), normalizar(numero_vuelo), String.trim(fecha_hora)}
+
+    hash =
+      :crypto.hash(:sha256, :erlang.term_to_binary(clave))
+      |> binary_part(0, 8)
+      |> Base.encode16(case: :lower)
+
+    "VUE-" <> hash
+  end
+
+  defp normalizar(texto), do: texto |> String.trim() |> String.upcase()
+
+  defp crear_vuelo(params, id, tiempo_oferta_ms) do
+    # Datos no deterministas fijados una sola vez, en la frontera: viajan en los attrs
+    # de todas las réplicas, así un reinicio no vuelve a empezar la oferta.
+    publicado_en = System.system_time(:millisecond)
+
+    vuelo_params =
+      params
+      |> Map.put("id", id)
+      |> Map.put(:id, id)
+      |> Map.put(:publicado_en, publicado_en)
+      |> Map.put(:vence_en, publicado_en + tiempo_oferta_ms)
+
+    case VuelosSupervisor.iniciar_vuelo_en_cluster(vuelo_params, self()) do
+      {:ok, replicas} ->
+        case esperar_lider(id, replicas) do
+          :ok ->
+            # Con ofertas muy cortas el vuelo puede haber cerrado: se resuelve vía histórico
+            with {:ok, _origen_datos, estado_vuelo} <- obtener(id) do
+              evento_vuelo = Map.put(estado_vuelo, :publicado_en, publicado_en)
+              SseDispatcher.publicar_evento({:vuelo_publicado, evento_vuelo})
+              {:ok, estado_vuelo}
+            end
+
+          {:error, motivo} ->
+            detener_replicas(replicas)
+            {:error, motivo}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # `{:existe, vuelo}` con su estado, `:existe_sin_estado` si está activo pero no se pudo
+  # leer (sin líder), o `:no_existe`.
+  defp vuelo_existente(id) do
+    with :error <- donde_esta(id),
+         :error <- VuelosHistoricos.obtener(id) do
+      :no_existe
+    else
+      {:ok, pid} when is_pid(pid) ->
+        case obtener(id) do
+          {:ok, _origen_datos, vuelo} -> {:existe, vuelo}
+          {:error, _} -> :existe_sin_estado
+        end
+
+      {:ok, historico} ->
+        {:existe, historico}
+    end
+  end
+
+  # Mismos datos de publicación. Se comparan los asientos iniciales y no los disponibles,
+  # que bajan con cada compra. `vuelo` puede ser el struct activo o el mapa del histórico.
+  @campos_publicacion [
+    :aerolinea,
+    :numero_vuelo,
+    :origen,
+    :destino,
+    :tipo_avion,
+    :fecha_hora,
+    :tiempo_oferta_ms,
+    :asientos_iniciales
+  ]
+  defp misma_publicacion?(vuelo, %Core{} = pedido) do
+    Enum.all?(@campos_publicacion, &(Map.get(vuelo, &1) == Map.get(pedido, &1)))
   end
 
   @doc """
@@ -244,7 +310,9 @@ defmodule LevantarVuelo.Vuelo do
   defp aplicar_filtros(vuelo, filtros) do
     disponibles = Map.get(vuelo, :disponibles) || %{}
 
-    cumple_campo?(filtros[:origen], Map.get(vuelo, :origen)) and
+    cumple_codigo?(filtros[:aerolinea], Map.get(vuelo, :aerolinea)) and
+      cumple_codigo?(filtros[:numero_vuelo], Map.get(vuelo, :numero_vuelo)) and
+      cumple_campo?(filtros[:origen], Map.get(vuelo, :origen)) and
       cumple_campo?(filtros[:destino], Map.get(vuelo, :destino)) and
       cumple_campo?(filtros[:estado], to_string(Map.get(vuelo, :estado))) and
       cumple_minimo?(filtros[:min_ventana], Map.get(disponibles, :ventana, 0)) and
@@ -254,6 +322,11 @@ defmodule LevantarVuelo.Vuelo do
 
   defp cumple_campo?(nil, _), do: true
   defp cumple_campo?(esperado, valor), do: valor == esperado
+
+  # Aerolínea y número se comparan como en la clave del vuelo (ver `id_para/3`)
+  defp cumple_codigo?(nil, _), do: true
+  defp cumple_codigo?(_esperado, nil), do: false
+  defp cumple_codigo?(esperado, valor), do: normalizar(valor) == normalizar(esperado)
 
   defp cumple_minimo?(nil, _), do: true
   defp cumple_minimo?(minimo, disponible), do: disponible >= minimo
@@ -947,9 +1020,5 @@ defmodule LevantarVuelo.Vuelo do
       :error ->
         {:error, :vuelo_no_encontrado}
     end
-  end
-
-  defp generar_id do
-    "VUE-" <> (:crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower))
   end
 end

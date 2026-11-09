@@ -19,12 +19,17 @@ defmodule LevantarVuelo.Vuelo.Core do
   @enforce_keys [:id, :origen, :destino, :tipo_avion, :fecha_hora, :tiempo_oferta_ms]
   defstruct [
     :id,
+    :aerolinea,
+    :numero_vuelo,
     :origen,
     :destino,
     :tipo_avion,
     :fecha_hora,
     :tiempo_oferta_ms,
     disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0},
+    # Los asientos con que se publicó: no cambian con las compras. Permiten reconocer un
+    # reintento de la misma publicación (ver `Vuelo.publicar/1`).
+    asientos_iniciales: %{ventana: 0, pasillo: 0, entre_asientos: 0},
     estado: :activo,
     version: 0,
     compras: %{},
@@ -41,7 +46,7 @@ defmodule LevantarVuelo.Vuelo.Core do
 
   @doc """
   Construye una instancia pura de Vuelo.Core.
-  Asume que `attrs` contiene `:id`, `:origen`, `:destino`, `:tipo_avion`, `:fecha_hora`, `:tiempo_oferta_ms` y opcionalmente `:asientos`.
+  Asume que `attrs` contiene `:id`, `:origen`, `:destino`, `:tipo_avion`, `:fecha_hora`, `:tiempo_oferta_ms` y opcionalmente `:asientos`, `:aerolinea` y `:numero_vuelo` (la publicación los exige; los tests que arrancan un vuelo suelto pueden omitirlos).
   Cero generación de IDs aleatorios: el ID debe ser provisto por el llamador.
   """
   def new(attrs) do
@@ -51,6 +56,8 @@ defmodule LevantarVuelo.Vuelo.Core do
           raise(ArgumentError, "Se requiere :id para construir Vuelo.Core")
       )
 
+    aerolinea = attrs[:aerolinea] || attrs["aerolinea"]
+    numero_vuelo = attrs[:numero_vuelo] || attrs["numero_vuelo"]
     origen = to_string(attrs[:origen] || attrs["origen"])
     destino = to_string(attrs[:destino] || attrs["destino"])
     tipo_avion = to_string(attrs[:tipo_avion] || attrs["tipo_avion"])
@@ -74,12 +81,15 @@ defmodule LevantarVuelo.Vuelo.Core do
 
     %__MODULE__{
       id: id,
+      aerolinea: aerolinea,
+      numero_vuelo: numero_vuelo,
       origen: origen,
       destino: destino,
       tipo_avion: tipo_avion,
       fecha_hora: fecha_hora,
       tiempo_oferta_ms: tiempo_oferta_ms,
       disponibles: disponibles,
+      asientos_iniciales: disponibles,
       estado: estado,
       version: 0,
       compras: %{},

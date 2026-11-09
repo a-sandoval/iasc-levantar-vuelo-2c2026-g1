@@ -13,8 +13,11 @@ echo -e "\n=== 1b. Consultando alertas del usuario ==="
 curl -s "$HOST/alertas?usuario_id=smoke_user" | jq .
 
 echo -e "\n=== 2. Publicando vuelo con 2 asientos de ventana ==="
-curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 120000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}" | jq .
+RESPUESTA=$(curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 120000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}")
+echo "$RESPUESTA" | jq .
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_ID=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo -e "\n=== 3. Comprando 1er asiento con idempotency_key (espera 200 OK) ==="
 curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
@@ -42,8 +45,11 @@ echo -e "\n=== 8. Abriendo stream SSE de smoke_user y publicando vuelo con ofert
 curl -s -N "$HOST/notificaciones/stream?usuario_id=smoke_user" > "$SSE_LOG" &
 SSE_PID=$!
 sleep 1
-curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_EXP_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 2000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}" | jq .
+RESPUESTA=$(curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_EXP_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 2000, \"asientos\": {\"ventana\": 2, \"pasillo\": 0, \"entre_asientos\": 0}}")
+echo "$RESPUESTA" | jq .
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_EXP_ID=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo -e "\n=== 9. Esperando 3 segundos a que venza la oferta ==="
 sleep 3
@@ -67,8 +73,11 @@ curl -s "$HOST/vuelos/$VUELO_EXP_ID" | jq .
 VUELO_MULTI_ID="VUE-SMOKE-MULTI-$(date +%s)"
 
 echo -e "\n=== 12. Publicando vuelo con 2 ventanas y 2 pasillos para compra múltiple ==="
-curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
-  -d "{\"id\": \"$VUELO_MULTI_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 120000, \"asientos\": {\"ventana\": 2, \"pasillo\": 2, \"entre_asientos\": 0}}" | jq .
+RESPUESTA=$(curl -s -X POST "$HOST/vuelos" -H "Content-Type: application/json" \
+  -d "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$VUELO_MULTI_ID\", \"origen\": \"EZE\", \"destino\": \"MAD\", \"tipo_avion\": \"Boeing 737\", \"fecha_hora\": \"2026-11-15T14:30\", \"tiempo_oferta_ms\": 120000, \"asientos\": {\"ventana\": 2, \"pasillo\": 2, \"entre_asientos\": 0}}")
+echo "$RESPUESTA" | jq .
+# El id lo asigna el sistema: se toma de la respuesta
+VUELO_MULTI_ID=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo -e "\n=== 13. Comprando 2 ventanas + 1 pasillo en un solo pedido (espera 200 OK con asientos) ==="
 curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \

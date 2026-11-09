@@ -33,9 +33,11 @@ defmodule LevantarVuelo.VuelosSupervisor do
   @doc """
   Levanta las réplicas de un vuelo nuevo y les manda `:arranque_inicial`.
 
-    1. Elige los nodos (regla 10 del plan): uno distinto por réplica, empezando por este. Si hay
-       menos nodos que `cluster_size`, una réplica por nodo disponible. Con `mismo_nodo: true`
-       (tests) crea todas las réplicas en este nodo.
+    1. Elige los nodos (regla 10 del plan): uno distinto por réplica, empezando por este. Si no
+       hay `cluster_size` nodos conectados, no crea nada y responde `{:error, :no_disponible}`:
+       sin disco, las réplicas en nodos distintos son lo que reemplaza al almacenamiento estable
+       de Raft, y un grupo más chico no lo cumple. Con `mismo_nodo: true` (tests) crea todas las
+       réplicas en este nodo.
     2. Crea primero la réplica local: si ya existe, el vuelo ya existe y no crea nada más.
     3. Crea las demás réplicas, todas en `recovering`.
     4. Recién con todas creadas, les manda `:arranque_inicial` (son nuevas, pueden votar). A la
@@ -45,10 +47,12 @@ defmodule LevantarVuelo.VuelosSupervisor do
   Devuelve `{:ok, [{peer, pid}]}`, con la réplica local primero.
   """
   def iniciar_vuelo_en_cluster(attrs, notificar) do
-    peers =
-      elegir_nodos(Vuelo.raft_config(:cluster_size))
-      |> Enum.with_index(1)
+    with {:ok, nodos} <- elegir_nodos(Vuelo.raft_config(:cluster_size)) do
+      iniciar_replicas(attrs, Enum.with_index(nodos, 1), notificar)
+    end
+  end
 
+  defp iniciar_replicas(attrs, peers, notificar) do
     attrs = Map.put(attrs, :peers, peers)
     [local | remotas] = peers
 
@@ -76,10 +80,10 @@ defmodule LevantarVuelo.VuelosSupervisor do
   end
 
   defp elegir_nodos(cantidad) do
-    if Vuelo.raft_config(:mismo_nodo) do
-      List.duplicate(node(), cantidad)
-    else
-      [node() | Enum.take_random(Node.list(), cantidad - 1)]
+    cond do
+      Vuelo.raft_config(:mismo_nodo) -> {:ok, List.duplicate(node(), cantidad)}
+      length(Node.list()) < cantidad - 1 -> {:error, :no_disponible}
+      true -> {:ok, [node() | Enum.take_random(Node.list(), cantidad - 1)]}
     end
   end
 

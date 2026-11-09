@@ -1,6 +1,8 @@
 ### Variables de entorno
 @host = http://localhost:4000
-@vuelo_id = VUE-HTTP-DEMO
+# El id de cada vuelo lo asigna el sistema: se toma de la respuesta de su publicación
+@vuelo_id = {{publicar.response.body.$.vuelo.id}}
+@vuelo_mixto_id = {{publicar_mixto.response.body.$.vuelo.id}}
 
 ### 1. Registrar Alerta de Búsqueda
 POST {{host}}/alertas
@@ -17,12 +19,14 @@ Content-Type: application/json
 ### 1b. Listar Alertas de un Usuario
 GET {{host}}/alertas?usuario_id=pedro
 
-### 2. Publicar Nuevo Vuelo
+### 2. Publicar Nuevo Vuelo (repetirlo con los mismos datos responde 200 con el mismo vuelo)
+# @name publicar
 POST {{host}}/vuelos
 Content-Type: application/json
 
 {
-  "id": "{{vuelo_id}}",
+  "aerolinea": "AR",
+  "numero_vuelo": "1234",
   "origen": "EZE",
   "destino": "MAD",
   "tipo_avion": "Boeing 737",
@@ -135,11 +139,13 @@ GET {{host}}/notificaciones/stream?usuario_id=pedro
 Accept: text/event-stream
 
 ### 13. Publicar Vuelo con Más Cupo (lo usan los pasos 14 a 16)
+# @name publicar_mixto
 POST {{host}}/vuelos
 Content-Type: application/json
 
 {
-  "id": "{{vuelo_id}}-MIXTO",
+  "aerolinea": "AR",
+  "numero_vuelo": "5678",
   "origen": "EZE",
   "destino": "MAD",
   "tipo_avion": "Airbus 320",
@@ -159,7 +165,7 @@ POST {{host}}/reservas
 Content-Type: application/json
 
 {
-  "vuelo_id": "{{vuelo_id}}-MIXTO",
+  "vuelo_id": "{{vuelo_mixto_id}}",
   "usuario_id": "grupo",
   "asientos": [
     {"tipo_asiento": "ventana", "cantidad": 1},
@@ -174,7 +180,7 @@ POST {{host}}/reservas
 Content-Type: application/json
 
 {
-  "vuelo_id": "{{vuelo_id}}-MIXTO",
+  "vuelo_id": "{{vuelo_mixto_id}}",
   "usuario_id": "intruso",
   "tipo_asiento": "pasillo",
   "idempotency_key": "k-grupo-1"
@@ -185,7 +191,7 @@ POST {{host}}/reservas
 Content-Type: application/json
 
 {
-  "vuelo_id": "{{vuelo_id}}-MIXTO",
+  "vuelo_id": "{{vuelo_mixto_id}}",
   "usuario_id": "lucia",
   "tipo_asiento": "business"
 }

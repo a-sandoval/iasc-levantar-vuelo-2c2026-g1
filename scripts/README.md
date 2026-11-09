@@ -22,7 +22,7 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 mix run --no-halt
 ```
 
-Con un solo nodo, cada vuelo tiene una sola réplica Raft (hay una réplica por nodo disponible). Alcanza para todos los scripts salvo `caida.sh`, que necesita varias réplicas: ver [su sección](#caidash-una-réplica-que-se-cae). Los scripts de clúster usan los 3 nodos de Docker ([`cluster_test.sh` y `cluster_resiliencia.sh`](#clúster-docker-de-3-nodos)).
+Con un solo nodo, cada vuelo tiene una sola réplica Raft: sin distribución, `RAFT_CLUSTER_SIZE` vale 1 por defecto, porque publicar exige tantos nodos conectados como réplicas. Alcanza para todos los scripts salvo `caida.sh`, que necesita varias réplicas: ver [su sección](#caidash-una-réplica-que-se-cae). Los scripts de clúster usan los 3 nodos de Docker ([`cluster_test.sh` y `cluster_resiliencia.sh`](#clúster-docker-de-3-nodos)).
 
 **2. Ejecutar los scripts con bash**, desde la raíz del proyecto, en otra consola.
 
@@ -85,7 +85,7 @@ Abrir ventanas solo funciona en Windows (Git Bash); en Linux y macOS se usa siem
 | Etapa | Qué verifica |
 | :--- | :--- |
 | 1. Alertas | Cuatro usuarios crean alertas (dos coinciden con los vuelos y dos no); se rechazan fechas inexistentes o invertidas |
-| 2. Publicación | Publicar un vuelo; se rechazan el ID repetido, el vuelo sin asientos y la fecha mal formada |
+| 2. Publicación | Publicar un vuelo; el reintento devuelve el mismo vuelo; se rechazan el mismo vuelo con otros datos, el vuelo sin asientos y la fecha mal formada |
 | 3. Compras | Un asiento, reintento con la misma `idempotency_key`, key usada por otro usuario, tipo inexistente, pedido de varios asientos rechazado sin compra parcial, lista con tipos elegidos y sin preferencia, y compra del último asiento |
 | 4. Vuelo agotado | Consulta desde el histórico, compra rechazada, reintento que sigue devolviendo la compra original, vuelo inexistente |
 | 5. Vencimiento | Un vuelo con oferta de 3 segundos: se compra un asiento, vence, queda cupo sin vender y ya no se puede comprar |
@@ -100,7 +100,7 @@ Salida (resumida):
   OK     pedir 2 ventanas + 1 pasillo con una sola ventana se rechaza
   ...
 === Resultado ===
-OK: pasaron las 43 verificaciones
+OK: pasaron las 44 verificaciones
 ```
 
 Si algo no coincide, la línea dice qué se esperaba y qué se obtuvo, y el script termina con código de salida 1:
@@ -226,13 +226,13 @@ El identificador del vuelo (`carrera1`) tiene que ser el mismo en todas las cons
 ### `carrera_comprador.sh`
 
 ```bash
-./scripts/carrera_comprador.sh NOMBRE VUELO_ID [PEDIDO] [HOST]
+./scripts/carrera_comprador.sh NOMBRE NUMERO_VUELO [PEDIDO] [HOST]
 ```
 
 | Argumento | Significado |
 | :--- | :--- |
 | `NOMBRE` | Usuario con el que compra |
-| `VUELO_ID` | Vuelo por el que compite |
+| `NUMERO_VUELO` | Número del vuelo por el que compite (aerolínea `CARRERA`). Lo busca en el catálogo para conocer su `id`, que asigna el sistema |
 | `PEDIDO` | Asientos que pide en cada compra (por defecto `1`) |
 
 Formas de `PEDIDO`:
@@ -258,12 +258,12 @@ Al final informa cuántos asientos compró, en cuántos pedidos, y cuántos pedi
 ### `carrera_publicar.sh`
 
 ```bash
-./scripts/carrera_publicar.sh VUELO_ID [ASIENTOS] [OFERTA_MS] [HOST]
+./scripts/carrera_publicar.sh NUMERO_VUELO [ASIENTOS] [OFERTA_MS] [HOST]
 ```
 
 | Argumento | Significado | Por defecto |
 | :--- | :--- | :--- |
-| `VUELO_ID` | Identificador del vuelo a publicar | |
+| `NUMERO_VUELO` | Número del vuelo a publicar, de la aerolínea `CARRERA` (el `id` lo asigna el sistema) | |
 | `ASIENTOS` | Cupo como `ventana,pasillo,entre_asientos`; un solo número publica esa cantidad de cada tipo | `10,10,10` |
 | `OFERTA_MS` | Duración de la oferta en milisegundos | `60000` |
 
@@ -321,8 +321,8 @@ Termina con `OK` si, en cada tipo, lo vendido más lo que quedó sin vender coin
 
 ### Si algo no arranca
 
-- **El comprador queda en "Esperando a que se publique el vuelo".** Es lo normal hasta que se ejecuta `carrera_publicar.sh` con el mismo `VUELO_ID` y contra el mismo servidor. También queda así si el servidor no está corriendo.
-- **"No se pudo publicar (HTTP 409)".** Ese `VUELO_ID` ya se usó: elegir otro.
+- **El comprador queda en "Esperando a que se publique el vuelo".** Es lo normal hasta que se ejecuta `carrera_publicar.sh` con el mismo `NUMERO_VUELO` y contra el mismo servidor. También queda así si el servidor no está corriendo.
+- **"No se pudo publicar (HTTP 409)".** Ese `NUMERO_VUELO` ya se usó con otros datos: elegir otro.
 - **"No se pudo publicar (HTTP 000)".** El servidor no responde en esa URL.
 - **El publicador queda en "Esperando a que el vuelo cierre".** No hay compradores que agoten el vuelo; cierra solo al vencer la oferta.
 

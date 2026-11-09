@@ -39,12 +39,26 @@ defmodule LevantarVuelo.Web.Router do
           vuelo: VueloView.publico(estado)
         })
 
+      # Reintento: ya había un vuelo con esa aerolínea, número y fecha, con los mismos datos
+      {:ok, :ya_publicado, estado} ->
+        json_response(conn, 200, %{
+          status: "vuelo_ya_publicado",
+          vuelo: VueloView.publico(estado)
+        })
+
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
           mensaje:
-            "Se requiere origen, destino, tipo_avion, fecha_hora, tiempo_oferta_ms y asientos " <>
-              "(cantidades enteras por tipo ventana, pasillo y/o entre_asientos, con al menos un asiento)"
+            "Se requiere aerolinea, numero_vuelo, origen, destino, tipo_avion, fecha_hora, " <>
+              "tiempo_oferta_ms y asientos (cantidades enteras por tipo ventana, pasillo y/o " <>
+              "entre_asientos, con al menos un asiento). El id lo asigna el sistema"
+        })
+
+      {:error, :no_disponible} ->
+        json_response(conn, 503, %{
+          error: "no_disponible",
+          mensaje: "El vuelo no pudo formar su grupo de réplicas; reintentar con los mismos datos"
         })
 
       {:error, :fecha_invalida} ->
@@ -56,7 +70,8 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :vuelo_ya_existe} ->
         json_response(conn, 409, %{
           error: "vuelo_ya_existe",
-          mensaje: "Ya existe un vuelo activo o historico con el ID especificado"
+          mensaje:
+            "Ya existe un vuelo con esa aerolínea, número y fecha y hora, publicado con otros datos"
         })
 
       {:error, reason} ->
@@ -337,6 +352,8 @@ defmodule LevantarVuelo.Web.Router do
 
   defp extraer_filtros(params) do
     %{
+      aerolinea: params["aerolinea"],
+      numero_vuelo: params["numero_vuelo"],
       origen: params["origen"],
       destino: params["destino"],
       estado: params["estado"],
