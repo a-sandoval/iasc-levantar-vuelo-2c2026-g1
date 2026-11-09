@@ -965,7 +965,10 @@ defmodule LevantarVuelo.VueloTest do
       Process.exit(lider_vieja, :kill)
 
       lider_nueva = esperar(fn -> (l = lider(vuelo_id)) && l != lider_vieja && l end)
-      assert Vuelo.estado(lider_nueva).compras["k-antes"] == compra
+
+      # La compra confirmada está en el log de la líder nueva, pero puede no estar aplicada
+      # todavía: la aplica cuando confirma su :no_op con la mayoría (regla §5.4.2)
+      esperar(fn -> Vuelo.estado(lider_nueva).compras["k-antes"] == compra end)
 
       assert {:ok, _} = Vuelo.comprar(vuelo_id, "beto", "ventana", "k-despues")
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)

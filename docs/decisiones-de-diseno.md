@@ -249,6 +249,7 @@ Defectos detectados en la revisión del código y ya resueltos, cada uno con su 
 - **Orden de las notificaciones pendientes.** Se entregaban sin orden; ahora, en el orden en que se generaron.
 - **Vuelo que no responde.** Un timeout o la caída del proceso durante una compra terminaba en un error 500; ahora responde 503 y el cliente puede reintentar con la misma clave.
 - **Compra durante un reinicio.** En el instante entre la caída del proceso de un vuelo y su reinicio, una compra respondía 404 "vuelo no encontrado", como si el vuelo no existiera. Ahora, mientras el vuelo no tiene líder, la compra se reintenta y, si no aparece una, responde 503 igual que el caso anterior.
+- **Réplica que no se reiniciaba.** Al morir una réplica, el supervisor a veces la reiniciaba antes de que el Registry borrara su pid. `start_link` encontraba la clave registrada, devolvía `:ignore` creyendo que la réplica seguía viva, y el supervisor descartaba al hijo en lugar de reiniciarlo (8% de las caídas en una prueba en loop). Ahora `start_link` solo devuelve `:ignore` si la réplica registrada está viva; si el pid está muerto, espera unos milisegundos a que el Registry lo borre.
 
 ## Requerimientos del enunciado todavía sin decisión
 

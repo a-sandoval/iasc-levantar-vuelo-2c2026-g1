@@ -391,14 +391,37 @@ defmodule LevantarVuelo.Vuelo do
   def start_link(attrs) do
     clave = {id_de(attrs), replica_de(attrs)}
 
-    case Registry.lookup(LevantarVuelo.VuelosRegistry, clave) do
-      [{_pid, _}] ->
-        :ignore
+    if replica_viva?(clave) do
+      :ignore
+    else
+      GenServer.start_link(__MODULE__, attrs,
+        name: {:via, Registry, {LevantarVuelo.VuelosRegistry, clave}}
+      )
+    end
+  end
 
+  # Cuando el supervisor reinicia una réplica que acaba de morir, el Registry puede tener todavía
+  # su pid: se entera de la salida en paralelo con el supervisor. Ese registro no es una réplica
+  # viva, y devolver :ignore haría que el supervisor la descarte en lugar de reiniciarla. Se
+  # espera a que el Registry lo borre, unos pocos milisegundos como mucho. El Registry es local,
+  # así que el pid también lo es y Process.alive?/1 vale.
+  defp replica_viva?(clave, intentos \\ 100) do
+    case Registry.lookup(LevantarVuelo.VuelosRegistry, clave) do
       [] ->
-        GenServer.start_link(__MODULE__, attrs,
-          name: {:via, Registry, {LevantarVuelo.VuelosRegistry, clave}}
-        )
+        false
+
+      [{pid, _}] ->
+        cond do
+          Process.alive?(pid) ->
+            true
+
+          intentos > 0 ->
+            Process.sleep(1)
+            replica_viva?(clave, intentos - 1)
+
+          true ->
+            false
+        end
     end
   end
 
