@@ -45,7 +45,12 @@ defmodule LevantarVuelo.Vuelo.Core do
   Cero generación de IDs aleatorios: el ID debe ser provisto por el llamador.
   """
   def new(attrs) do
-    id = to_string(attrs[:id] || attrs["id"] || raise(ArgumentError, "Se requiere :id para construir Vuelo.Core"))
+    id =
+      to_string(
+        attrs[:id] || attrs["id"] ||
+          raise(ArgumentError, "Se requiere :id para construir Vuelo.Core")
+      )
+
     origen = to_string(attrs[:origen] || attrs["origen"])
     destino = to_string(attrs[:destino] || attrs["destino"])
     tipo_avion = to_string(attrs[:tipo_avion] || attrs["tipo_avion"])
@@ -269,8 +274,8 @@ defmodule LevantarVuelo.Vuelo.Core do
             tomar = min(faltan, Map.get(disp, tipo, 0))
 
             if tomar > 0 do
-              {Map.update!(disp, tipo, &(&1 - tomar)), Map.update(asignados, tipo, tomar, &(&1 + tomar)),
-               faltan - tomar}
+              {Map.update!(disp, tipo, &(&1 - tomar)),
+               Map.update(asignados, tipo, tomar, &(&1 + tomar)), faltan - tomar}
             else
               {disp, asignados, faltan}
             end
@@ -290,7 +295,13 @@ defmodule LevantarVuelo.Vuelo.Core do
     {:error, :vuelo_agotado, core}
   end
 
-  defp comprar_nueva(%__MODULE__{estado: :activo} = core, usuario_id, seleccion, idempotency_key, metadata) do
+  defp comprar_nueva(
+         %__MODULE__{estado: :activo} = core,
+         usuario_id,
+         seleccion,
+         idempotency_key,
+         metadata
+       ) do
     asignacion = asignar(core.disponibles, seleccion)
 
     if asignacion != :sin_cupo do

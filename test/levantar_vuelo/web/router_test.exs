@@ -12,8 +12,11 @@ defmodule LevantarVuelo.Web.RouterTest do
   describe "POST /alertas" do
     test "registra una nueva alerta de búsqueda en el repositorio Suscripciones" do
       conn =
-        conn(:post, "/alertas", Jason.encode!(%{
-          "usuario_id" => "user_api_1",
+        conn(
+          :post,
+          "/alertas",
+          Jason.encode!(%{
+            "usuario_id" => "user_api_1",
             "origen" => "EZE",
             "destino" => "MAD",
             "fecha_inicio" => "2026-11-01",
@@ -116,7 +119,10 @@ defmodule LevantarVuelo.Web.RouterTest do
   describe "POST /vuelos" do
     test "publica un nuevo vuelo con ID provisto" do
       conn =
-        conn(:post, "/vuelos", Jason.encode!(%{
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
             "id" => "VUELO-API-1",
             "origen" => "EZE",
             "destino" => "MIA",
@@ -124,7 +130,8 @@ defmodule LevantarVuelo.Web.RouterTest do
             "fecha_hora" => "2026-11-15T14:30",
             "asientos" => %{"ventana" => 2, "pasillo" => 2, "entre_asientos" => 1},
             "tiempo_oferta_ms" => 120_000
-          }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -168,14 +175,18 @@ defmodule LevantarVuelo.Web.RouterTest do
 
     test "si no se envía ID, la frontera genera uno automáticamente con prefijo VUE-" do
       conn =
-        conn(:post, "/vuelos", Jason.encode!(%{
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
             "origen" => "EZE",
             "destino" => "COR",
             "tipo_avion" => "Airbus 320",
             "fecha_hora" => "2026-11-15T14:30",
             "tiempo_oferta_ms" => 120_000,
             "asientos" => %{"ventana" => 1}
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -186,14 +197,18 @@ defmodule LevantarVuelo.Web.RouterTest do
 
     test "falla con 400 Bad Request si fecha_hora no es una fecha y horario válidos" do
       conn =
-        conn(:post, "/vuelos", Jason.encode!(%{
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
             "origen" => "EZE",
             "destino" => "COR",
             "tipo_avion" => "Airbus 320",
             "fecha_hora" => "15/11/2026 14:30",
             "tiempo_oferta_ms" => 120_000,
             "asientos" => %{"ventana" => 1}
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -202,16 +217,25 @@ defmodule LevantarVuelo.Web.RouterTest do
     end
 
     test "falla con 400 Bad Request si los asientos no son cantidades enteras válidas" do
-      for asientos <- [%{"ventana" => "5"}, %{"ventana" => 1.5}, %{"ventana" => 0}, %{"primera" => 2}] do
+      for asientos <- [
+            %{"ventana" => "5"},
+            %{"ventana" => 1.5},
+            %{"ventana" => 0},
+            %{"primera" => 2}
+          ] do
         conn =
-          conn(:post, "/vuelos", Jason.encode!(%{
+          conn(
+            :post,
+            "/vuelos",
+            Jason.encode!(%{
               "origen" => "EZE",
               "destino" => "COR",
               "tipo_avion" => "Airbus 320",
               "fecha_hora" => "2026-11-15T14:30",
               "tiempo_oferta_ms" => 120_000,
               "asientos" => asientos
-          }))
+            })
+          )
           |> put_req_header("content-type", "application/json")
           |> Router.call(@opts)
 
@@ -222,7 +246,10 @@ defmodule LevantarVuelo.Web.RouterTest do
 
     test "falla con 400 Bad Request si falta algún campo obligatorio" do
       conn =
-        conn(:post, "/vuelos", Jason.encode!(%{
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
             "origen" => "EZE",
             "destino" => "COR"
             # Falta tipo_avion, fecha_hora, asientos, tiempo_oferta_ms
@@ -241,7 +268,10 @@ defmodule LevantarVuelo.Web.RouterTest do
     setup do
       vuelo_id = "VUELO-RESERVA-#{System.unique_integer([:positive])}"
 
-      conn(:post, "/vuelos", Jason.encode!(%{
+      conn(
+        :post,
+        "/vuelos",
+        Jason.encode!(%{
           "id" => vuelo_id,
           "origen" => "EZE",
           "destino" => "SCL",
@@ -249,7 +279,8 @@ defmodule LevantarVuelo.Web.RouterTest do
           "fecha_hora" => "2026-11-15T14:30",
           "tiempo_oferta_ms" => 120_000,
           "asientos" => %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
-        }))
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
@@ -258,12 +289,16 @@ defmodule LevantarVuelo.Web.RouterTest do
 
     test "compra atómica confirmada descuenta asiento y responde 200 OK", %{vuelo_id: vuelo_id} do
       conn =
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => "pasajero_1",
             "tipo_asiento" => "ventana",
             "idempotency_key" => "key-compra-1"
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -275,8 +310,11 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["compra"]["timestamp"] > 0
     end
 
-    test "idempotencia transaccional: reintentar no cobra doble ni decrementa stock extra", %{vuelo_id: vuelo_id} do
-      payload = Jason.encode!(%{
+    test "idempotencia transaccional: reintentar no cobra doble ni decrementa stock extra", %{
+      vuelo_id: vuelo_id
+    } do
+      payload =
+        Jason.encode!(%{
           "vuelo_id" => vuelo_id,
           "usuario_id" => "pasajero_idem",
           "tipo_asiento" => "pasillo",
@@ -287,12 +325,14 @@ defmodule LevantarVuelo.Web.RouterTest do
         conn(:post, "/reservas", payload)
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
+
       assert conn1.status == 200
 
       conn2 =
         conn(:post, "/reservas", payload)
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
+
       assert conn2.status == 200
 
       resp1 = Jason.decode!(conn1.resp_body)
@@ -301,20 +341,28 @@ defmodule LevantarVuelo.Web.RouterTest do
     end
 
     test "responde 409 Conflict si no hay cupo del tipo solicitado", %{vuelo_id: vuelo_id} do
-      conn(:post, "/reservas", Jason.encode!(%{
+      conn(
+        :post,
+        "/reservas",
+        Jason.encode!(%{
           "vuelo_id" => vuelo_id,
           "usuario_id" => "u1",
           "tipo_asiento" => "ventana"
-      }))
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
       conn_conflicto =
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => "u2",
             "tipo_asiento" => "ventana"
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -325,12 +373,16 @@ defmodule LevantarVuelo.Web.RouterTest do
 
     test "compra varios asientos de tipos distintos en un solo pedido", %{vuelo_id: vuelo_id} do
       conn =
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => "familia",
             "asientos" => %{"ventana" => 1, "pasillo" => 1},
             "idempotency_key" => "key-familia"
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -346,9 +398,15 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert response["vuelo"]["estado"] == "agotado"
     end
 
-    test "con tipo_asiento null asigna los asientos que queden e informa cuáles tocaron", %{vuelo_id: vuelo_id} do
+    test "con tipo_asiento null asigna los asientos que queden e informa cuáles tocaron", %{
+      vuelo_id: vuelo_id
+    } do
       comprar = fn payload ->
-        conn(:post, "/reservas", Jason.encode!(Map.merge(%{"vuelo_id" => vuelo_id, "usuario_id" => "indeciso"}, payload)))
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(Map.merge(%{"vuelo_id" => vuelo_id, "usuario_id" => "indeciso"}, payload))
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -356,7 +414,12 @@ defmodule LevantarVuelo.Web.RouterTest do
       # Pide más asientos de los que quedan en total: no compra nada
       conn = comprar.(%{"asientos" => [%{"tipo_asiento" => nil, "cantidad" => 3}]})
       assert conn.status == 409
-      assert Jason.decode!(conn.resp_body)["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
+
+      assert Jason.decode!(conn.resp_body)["disponibles"] == %{
+               "ventana" => 1,
+               "pasillo" => 1,
+               "entre_asientos" => 0
+             }
 
       conn = comprar.(%{"tipo_asiento" => nil})
       assert conn.status == 200
@@ -370,34 +433,45 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert Jason.decode!(conn.resp_body)["compra"]["asientos"] == %{"ventana" => 1}
     end
 
-    test "responde 409 Conflict sin comprar nada si falta cupo de alguno de los tipos", %{vuelo_id: vuelo_id} do
+    test "responde 409 Conflict sin comprar nada si falta cupo de alguno de los tipos", %{
+      vuelo_id: vuelo_id
+    } do
       conn =
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => "familia",
             "asientos" => %{"ventana" => 2, "pasillo" => 1}
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
       assert conn.status == 409
       response = Jason.decode!(conn.resp_body)
       assert response["error"] == "sin_cupo_del_tipo"
+
       assert response["solicitado"] == [
                %{"tipo_asiento" => "ventana", "cantidad" => 2},
                %{"tipo_asiento" => "pasillo", "cantidad" => 1}
              ]
+
       assert response["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
     end
 
-    test "responde 400 Bad Request ante una selección de asientos mal formada", %{vuelo_id: vuelo_id} do
+    test "responde 400 Bad Request ante una selección de asientos mal formada", %{
+      vuelo_id: vuelo_id
+    } do
       casos = [
         {%{"asientos" => %{}}, "asientos_invalidos"},
         {%{"asientos" => %{"ventana" => 0}}, "asientos_invalidos"},
         {%{"asientos" => %{"ventana" => "2"}}, "asientos_invalidos"},
-                {%{"asientos" => %{"business" => 1}}, "tipo_asiento_invalido"},
+        {%{"asientos" => %{"business" => 1}}, "tipo_asiento_invalido"},
         {%{"tipo_asiento" => "cualquiera"}, "tipo_asiento_invalido"},
-        {%{"asientos" => [%{"tipo_asiento" => "ventana", "cantidad" => 0}]}, "asientos_invalidos"},
+        {%{"asientos" => [%{"tipo_asiento" => "ventana", "cantidad" => 0}]},
+         "asientos_invalidos"},
         {%{"asientos" => ["ventana"]}, "asientos_invalidos"},
         {%{"asientos" => %{"ventana" => 1}, "tipo_asiento" => "pasillo"}, "asientos_invalidos"}
       ]
@@ -415,11 +489,16 @@ defmodule LevantarVuelo.Web.RouterTest do
       end
     end
 
-    test "responde 400 Bad Request ante tipos de dato o tipo de asiento inválidos", %{vuelo_id: vuelo_id} do
+    test "responde 400 Bad Request ante tipos de dato o tipo de asiento inválidos", %{
+      vuelo_id: vuelo_id
+    } do
       casos = [
-        {%{"vuelo_id" => vuelo_id, "usuario_id" => %{"a" => 1}, "tipo_asiento" => "ventana"}, "parametros_invalidos"},
-        {%{"vuelo_id" => vuelo_id, "usuario_id" => 7, "tipo_asiento" => "ventana"}, "parametros_invalidos"},
-        {%{"vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "business"}, "tipo_asiento_invalido"}
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => %{"a" => 1}, "tipo_asiento" => "ventana"},
+         "parametros_invalidos"},
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => 7, "tipo_asiento" => "ventana"},
+         "parametros_invalidos"},
+        {%{"vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "business"},
+         "tipo_asiento_invalido"}
       ]
 
       for {payload, error} <- casos do
@@ -438,14 +517,20 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert vuelo["disponibles"] == %{"ventana" => 1, "pasillo" => 1, "entre_asientos" => 0}
     end
 
-    test "responde 409 Conflict si otro usuario reutiliza una idempotency_key", %{vuelo_id: vuelo_id} do
+    test "responde 409 Conflict si otro usuario reutiliza una idempotency_key", %{
+      vuelo_id: vuelo_id
+    } do
       comprar = fn usuario ->
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => usuario,
             "tipo_asiento" => "pasillo",
             "idempotency_key" => "clave-compartida"
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -457,14 +542,19 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert Jason.decode!(conn.resp_body)["error"] == "idempotency_key_en_conflicto"
     end
 
-    test "un reintento idempotente tras el cierre del vuelo responde 200 con la compra original", %{vuelo_id: vuelo_id} do
+    test "un reintento idempotente tras el cierre del vuelo responde 200 con la compra original",
+         %{vuelo_id: vuelo_id} do
       comprar = fn usuario, tipo, key ->
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => usuario,
             "tipo_asiento" => tipo,
             "idempotency_key" => key
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -495,12 +585,16 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert_receive :actor_registrado, 1000
 
       conn =
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => "u1",
             "tipo_asiento" => "ventana",
             "idempotency_key" => "k-503"
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -508,23 +602,44 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_disponible"
     end
 
-    test "Two-Step Fallback en POST /reservas responde 410 Gone si el vuelo ya cerró y está en histórico", %{vuelo_id: vuelo_id} do
+    test "Two-Step Fallback en POST /reservas responde 410 Gone si el vuelo ya cerró y está en histórico",
+         %{vuelo_id: vuelo_id} do
       # Comprar ambos asientos para agotar el vuelo
-      conn(:post, "/reservas", Jason.encode!(%{"vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "ventana"}))
+      conn(
+        :post,
+        "/reservas",
+        Jason.encode!(%{
+          "vuelo_id" => vuelo_id,
+          "usuario_id" => "u1",
+          "tipo_asiento" => "ventana"
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
-      conn(:post, "/reservas", Jason.encode!(%{"vuelo_id" => vuelo_id, "usuario_id" => "u2", "tipo_asiento" => "pasillo"}))
+      conn(
+        :post,
+        "/reservas",
+        Jason.encode!(%{
+          "vuelo_id" => vuelo_id,
+          "usuario_id" => "u2",
+          "tipo_asiento" => "pasillo"
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
       # Ahora el proceso murió y está en VuelosHistoricos
       conn_fallback =
-        conn(:post, "/reservas", Jason.encode!(%{
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
             "vuelo_id" => vuelo_id,
             "usuario_id" => "u3",
             "tipo_asiento" => "ventana"
-        }))
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
 
@@ -547,7 +662,10 @@ defmodule LevantarVuelo.Web.RouterTest do
     test "GET /vuelos/:id responde desde memoria activa si el proceso vive" do
       vuelo_id = "VUELO-MEM-#{System.unique_integer([:positive])}"
 
-      conn(:post, "/vuelos", Jason.encode!(%{
+      conn(
+        :post,
+        "/vuelos",
+        Jason.encode!(%{
           "id" => vuelo_id,
           "origen" => "EZE",
           "destino" => "COR",
@@ -555,7 +673,8 @@ defmodule LevantarVuelo.Web.RouterTest do
           "fecha_hora" => "2026-11-15T14:30",
           "tiempo_oferta_ms" => 120_000,
           "asientos" => %{"ventana" => 1}
-      }))
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
@@ -589,18 +708,31 @@ defmodule LevantarVuelo.Web.RouterTest do
     test "GET /vuelos no expone compras en ningún vuelo" do
       vuelo_id = "VUELO-SIN-COMPRAS-#{System.unique_integer([:positive])}"
 
-      conn(:post, "/vuelos", Jason.encode!(%{
-        "id" => vuelo_id,
-        "origen" => "EZE", "destino" => "MAD",
-        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
-      }))
+      conn(
+        :post,
+        "/vuelos",
+        Jason.encode!(%{
+          "id" => vuelo_id,
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Boeing 737",
+          "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 1}
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
-      conn(:post, "/reservas", Jason.encode!(%{
-        "vuelo_id" => vuelo_id, "usuario_id" => "u1", "tipo_asiento" => "ventana"
-      }))
+      conn(
+        :post,
+        "/reservas",
+        Jason.encode!(%{
+          "vuelo_id" => vuelo_id,
+          "usuario_id" => "u1",
+          "tipo_asiento" => "ventana"
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
@@ -614,12 +746,19 @@ defmodule LevantarVuelo.Web.RouterTest do
     test "GET /vuelos/:id no expone compras" do
       vuelo_id = "VUELO-ID-SIN-COMPRAS-#{System.unique_integer([:positive])}"
 
-      conn(:post, "/vuelos", Jason.encode!(%{
-        "id" => vuelo_id,
-        "origen" => "EZE", "destino" => "MAD",
-        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
-      }))
+      conn(
+        :post,
+        "/vuelos",
+        Jason.encode!(%{
+          "id" => vuelo_id,
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Boeing 737",
+          "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 1}
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
@@ -641,11 +780,19 @@ defmodule LevantarVuelo.Web.RouterTest do
       id_otro = "FILTRO-MVD-#{System.unique_integer([:positive])}"
 
       publicar = fn id, origen, destino ->
-        conn(:post, "/vuelos", Jason.encode!(%{
-          "id" => id, "origen" => origen, "destino" => destino,
-          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
-        }))
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
+            "id" => id,
+            "origen" => origen,
+            "destino" => destino,
+            "tipo_avion" => "Boeing 737",
+            "fecha_hora" => "2026-12-01T10:00",
+            "tiempo_oferta_ms" => 120_000,
+            "asientos" => %{"ventana" => 1}
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -654,7 +801,13 @@ defmodule LevantarVuelo.Web.RouterTest do
       publicar.(id_otro, "MVD", "GRU")
 
       conn = conn(:get, "/vuelos?origen=GRU") |> Router.call(@opts)
-      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      ids =
+        conn
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+        |> Map.fetch!("vuelos_activos")
+        |> Enum.map(& &1["id"])
 
       assert id_match in ids
       refute id_otro in ids
@@ -665,11 +818,19 @@ defmodule LevantarVuelo.Web.RouterTest do
       id_otro = "FILTRO-DEST-B-#{System.unique_integer([:positive])}"
 
       publicar = fn id, destino ->
-        conn(:post, "/vuelos", Jason.encode!(%{
-          "id" => id, "origen" => "EZE", "destino" => destino,
-          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}
-        }))
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
+            "id" => id,
+            "origen" => "EZE",
+            "destino" => destino,
+            "tipo_avion" => "Boeing 737",
+            "fecha_hora" => "2026-12-01T10:00",
+            "tiempo_oferta_ms" => 120_000,
+            "asientos" => %{"ventana" => 1}
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -678,7 +839,13 @@ defmodule LevantarVuelo.Web.RouterTest do
       publicar.(id_otro, "NRT")
 
       conn = conn(:get, "/vuelos?destino=PMI") |> Router.call(@opts)
-      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      ids =
+        conn
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+        |> Map.fetch!("vuelos_activos")
+        |> Enum.map(& &1["id"])
 
       assert id_match in ids
       refute id_otro in ids
@@ -688,8 +855,21 @@ defmodule LevantarVuelo.Web.RouterTest do
       id_agotado = "FILTRO-AGOT-#{System.unique_integer([:positive])}"
       id_expirado = "FILTRO-EXPIR-#{System.unique_integer([:positive])}"
 
-      VuelosHistoricos.guardar(%{id: id_agotado, origen: "EZE", destino: "BOG", estado: :agotado, disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}})
-      VuelosHistoricos.guardar(%{id: id_expirado, origen: "EZE", destino: "BOG", estado: :expirado, disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}})
+      VuelosHistoricos.guardar(%{
+        id: id_agotado,
+        origen: "EZE",
+        destino: "BOG",
+        estado: :agotado,
+        disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}
+      })
+
+      VuelosHistoricos.guardar(%{
+        id: id_expirado,
+        origen: "EZE",
+        destino: "BOG",
+        estado: :expirado,
+        disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}
+      })
 
       conn = conn(:get, "/vuelos?estado=agotado") |> Router.call(@opts)
       response = Jason.decode!(conn.resp_body)
@@ -705,11 +885,19 @@ defmodule LevantarVuelo.Web.RouterTest do
       id_sin_cupo = "FILTRO-CUPO-B-#{System.unique_integer([:positive])}"
 
       publicar = fn id, ventana ->
-        conn(:post, "/vuelos", Jason.encode!(%{
-          "id" => id, "origen" => "EZE", "destino" => "SCQ",
-          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => ventana}
-        }))
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
+            "id" => id,
+            "origen" => "EZE",
+            "destino" => "SCQ",
+            "tipo_avion" => "Boeing 737",
+            "fecha_hora" => "2026-12-01T10:00",
+            "tiempo_oferta_ms" => 120_000,
+            "asientos" => %{"ventana" => ventana}
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -718,7 +906,13 @@ defmodule LevantarVuelo.Web.RouterTest do
       publicar.(id_sin_cupo, 1)
 
       conn = conn(:get, "/vuelos?min_ventana=2") |> Router.call(@opts)
-      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      ids =
+        conn
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+        |> Map.fetch!("vuelos_activos")
+        |> Enum.map(& &1["id"])
 
       assert id_con_cupo in ids
       refute id_sin_cupo in ids
@@ -730,11 +924,19 @@ defmodule LevantarVuelo.Web.RouterTest do
       id_cupo_mal = "FILTRO-COMB-C-#{System.unique_integer([:positive])}"
 
       publicar = fn id, origen, ventana ->
-        conn(:post, "/vuelos", Jason.encode!(%{
-          "id" => id, "origen" => origen, "destino" => "SYD",
-          "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-          "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => ventana}
-        }))
+        conn(
+          :post,
+          "/vuelos",
+          Jason.encode!(%{
+            "id" => id,
+            "origen" => origen,
+            "destino" => "SYD",
+            "tipo_avion" => "Boeing 737",
+            "fecha_hora" => "2026-12-01T10:00",
+            "tiempo_oferta_ms" => 120_000,
+            "asientos" => %{"ventana" => ventana}
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -744,7 +946,13 @@ defmodule LevantarVuelo.Web.RouterTest do
       publicar.(id_cupo_mal, "EZE", 1)
 
       conn = conn(:get, "/vuelos?origen=EZE&destino=SYD&min_ventana=2") |> Router.call(@opts)
-      ids = conn |> Map.fetch!(:resp_body) |> Jason.decode!() |> Map.fetch!("vuelos_activos") |> Enum.map(& &1["id"])
+
+      ids =
+        conn
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+        |> Map.fetch!("vuelos_activos")
+        |> Enum.map(& &1["id"])
 
       assert id_match in ids
       refute id_origen_mal in ids
@@ -763,15 +971,19 @@ defmodule LevantarVuelo.Web.RouterTest do
     setup do
       vuelo_id = "VUELO-RESERVAS-#{System.unique_integer([:positive])}"
 
-      conn(:post, "/vuelos", Jason.encode!(%{
-        "id" => vuelo_id,
-        "origen" => "EZE",
-        "destino" => "MAD",
-        "tipo_avion" => "Boeing 737",
-        "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000,
-        "asientos" => %{"ventana" => 2, "pasillo" => 1}
-      }))
+      conn(
+        :post,
+        "/vuelos",
+        Jason.encode!(%{
+          "id" => vuelo_id,
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Boeing 737",
+          "fecha_hora" => "2026-12-01T10:00",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 2, "pasillo" => 1}
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
@@ -779,12 +991,16 @@ defmodule LevantarVuelo.Web.RouterTest do
     end
 
     test "devuelve 200 con las compras del vuelo", %{vuelo_id: vuelo_id} do
-      conn(:post, "/reservas", Jason.encode!(%{
-        "vuelo_id" => vuelo_id,
-        "usuario_id" => "pasajero_1",
-        "tipo_asiento" => "ventana",
-        "idempotency_key" => "key-reservas-1"
-      }))
+      conn(
+        :post,
+        "/reservas",
+        Jason.encode!(%{
+          "vuelo_id" => vuelo_id,
+          "usuario_id" => "pasajero_1",
+          "tipo_asiento" => "ventana",
+          "idempotency_key" => "key-reservas-1"
+        })
+      )
       |> put_req_header("content-type", "application/json")
       |> Router.call(@opts)
 
@@ -810,11 +1026,15 @@ defmodule LevantarVuelo.Web.RouterTest do
     test "funciona con vuelo histórico (Two-Step Fallback)", %{vuelo_id: vuelo_id} do
       # Agotar el vuelo
       for tipo <- ["ventana", "ventana", "pasillo"] do
-        conn(:post, "/reservas", Jason.encode!(%{
-          "vuelo_id" => vuelo_id,
-          "usuario_id" => "u_#{tipo}_#{System.unique_integer([:positive])}",
-          "tipo_asiento" => tipo
-        }))
+        conn(
+          :post,
+          "/reservas",
+          Jason.encode!(%{
+            "vuelo_id" => vuelo_id,
+            "usuario_id" => "u_#{tipo}_#{System.unique_integer([:positive])}",
+            "tipo_asiento" => tipo
+          })
+        )
         |> put_req_header("content-type", "application/json")
         |> Router.call(@opts)
       end
@@ -834,7 +1054,8 @@ defmodule LevantarVuelo.Web.RouterTest do
     end
 
     test "conecta y entrega headers SSE" do
-      task = Task.async(fn ->
+      task =
+        Task.async(fn ->
           conn(:get, "/notificaciones/stream?usuario_id=usr_test_sse")
           |> Router.call(@opts)
         end)

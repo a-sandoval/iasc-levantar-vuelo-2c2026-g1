@@ -145,12 +145,14 @@ defmodule LevantarVuelo.VueloTest do
         )
         |> Enum.map(fn {:ok, res} -> res end)
 
-      exitosos = Enum.filter(resultados, fn
+      exitosos =
+        Enum.filter(resultados, fn
           {:ok, _} -> true
           _ -> false
         end)
 
-      errores = Enum.filter(resultados, fn
+      errores =
+        Enum.filter(resultados, fn
           {:error, _} -> true
           _ -> false
         end)
@@ -179,7 +181,10 @@ defmodule LevantarVuelo.VueloTest do
       {:ok, pid} = VuelosSupervisor.iniciar_vuelo(attrs)
       monitor_ref = Process.monitor(pid)
 
-      assert_receive {:evento_cluster, {:vuelo_expirado, %{id: "VUELO-EXPIRA-1"} = core_expirado}}, 1000
+      assert_receive {:evento_cluster,
+                      {:vuelo_expirado, %{id: "VUELO-EXPIRA-1"} = core_expirado}},
+                     1000
+
       assert core_expirado.estado == :expirado
 
       assert_receive {:DOWN, ^monitor_ref, :process, ^pid, :normal}, 1000
@@ -239,6 +244,7 @@ defmodule LevantarVuelo.VueloTest do
 
     test "rechaza publicar si el vuelo con el mismo ID ya existe (activo o historico)" do
       vuelo_id = "VUE-DUP-#{System.unique_integer([:positive])}"
+
       params = %{
         "id" => vuelo_id,
         "origen" => "EZE",
@@ -259,7 +265,9 @@ defmodule LevantarVuelo.VueloTest do
 
     test "comprar/4 resuelve Two-Step Fallback e idempotencia" do
       vuelo_id = "VUE-CTX-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(%{
+
+      {:ok, _} =
+        Vuelo.publicar(%{
           "id" => vuelo_id,
           "origen" => "EZE",
           "destino" => "MAD",
@@ -284,7 +292,8 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, _} = Vuelo.comprar(vuelo_id, "usr_3", "pasillo", "k-3")
 
       # Compra posterior resuelve el Two-Step Fallback hacia ETS (vuelo_finalizado)
-      assert {:error, :vuelo_finalizado, :agotado} = Vuelo.comprar(vuelo_id, "usr_4", "pasillo", "k-4")
+      assert {:error, :vuelo_finalizado, :agotado} =
+               Vuelo.comprar(vuelo_id, "usr_4", "pasillo", "k-4")
     end
 
     test "comprar/4 con varios asientos es atómico e idempotente" do
@@ -298,9 +307,13 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 2, pasillo: 2, entre_asientos: 0}
 
-      assert {:ok, compra} = Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 2, "pasillo" => 1}, "k-multi")
+      assert {:ok, compra} =
+               Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 2, "pasillo" => 1}, "k-multi")
+
       assert compra.asientos == %{ventana: 2, pasillo: 1}
-      assert {:ok, ^compra} = Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 2, "pasillo" => 1}, "k-multi")
+
+      assert {:ok, ^compra} =
+               Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 2, "pasillo" => 1}, "k-multi")
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 0, pasillo: 1, entre_asientos: 0}
@@ -352,7 +365,9 @@ defmodule LevantarVuelo.VueloTest do
 
     test "publicar/1 exige un tipo concreto para cada asiento del vuelo" do
       vuelo_id = "VUE-PUB-CUALQ-#{System.unique_integer([:positive])}"
-      assert {:error, :parametros_invalidos} = Vuelo.publicar(params_vuelo(vuelo_id, %{"cualquiera" => 3}))
+
+      assert {:error, :parametros_invalidos} =
+               Vuelo.publicar(params_vuelo(vuelo_id, %{"cualquiera" => 3}))
     end
 
     test "comprar/4 rechaza identificadores que no son texto sin afectar al vuelo" do
@@ -406,7 +421,10 @@ defmodule LevantarVuelo.VueloTest do
       inicio = System.monotonic_time(:millisecond)
 
       {:ok, _} =
-        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}) |> Map.put("tiempo_oferta_ms", 600))
+        Vuelo.publicar(
+          params_vuelo(vuelo_id, %{"ventana" => 3})
+          |> Map.put("tiempo_oferta_ms", 600)
+        )
 
       {:ok, compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
       {:ok, pid} = Vuelo.donde_esta(vuelo_id)
@@ -442,8 +460,12 @@ defmodule LevantarVuelo.VueloTest do
       assert Vuelo.donde_esta(vuelo_id) == :error
 
       assert {:ok, ^compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-ultimo")
-      assert {:error, :idempotency_key_en_conflicto} = Vuelo.comprar(vuelo_id, "lucia", "ventana", "k-ultimo")
-      assert {:error, :vuelo_finalizado, :agotado} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-otra")
+
+      assert {:error, :idempotency_key_en_conflicto} =
+               Vuelo.comprar(vuelo_id, "lucia", "ventana", "k-ultimo")
+
+      assert {:error, :vuelo_finalizado, :agotado} =
+               Vuelo.comprar(vuelo_id, "ana", "ventana", "k-otra")
     end
 
     test "la idempotency_key de un usuario no le entrega su compra a otro" do
@@ -451,7 +473,9 @@ defmodule LevantarVuelo.VueloTest do
       {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 5, "pasillo" => 5}))
 
       assert {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
-      assert {:error, :idempotency_key_en_conflicto} = Vuelo.comprar(vuelo_id, "lucia", "pasillo", "k1")
+
+      assert {:error, :idempotency_key_en_conflicto} =
+               Vuelo.comprar(vuelo_id, "lucia", "pasillo", "k1")
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 4, pasillo: 5, entre_asientos: 0}
@@ -490,7 +514,14 @@ defmodule LevantarVuelo.VueloTest do
     end
 
     test "publicar/1 exige una fecha y horario reales en formato AAAA-MM-DDTHH:MM" do
-      invalidas = ["15/11/2026 14:30", "2026-11-15", "2026-13-01T10:00", "2026-02-30T10:00", "2026-11-15T25:00", "mañana"]
+      invalidas = [
+        "15/11/2026 14:30",
+        "2026-11-15",
+        "2026-13-01T10:00",
+        "2026-02-30T10:00",
+        "2026-11-15T25:00",
+        "mañana"
+      ]
 
       for fecha_hora <- invalidas do
         vuelo_id = "VUE-FECHA-#{System.unique_integer([:positive])}"
@@ -528,8 +559,12 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, []} = Vuelo.listar_alertas(usuario)
 
       # Fechas válidas pero en orden inverso siguen siendo parámetros inválidos
-      assert {:error, :parametros_invalidos} = Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-30", "2026-11-01")
-      assert {:error, :parametros_invalidos} = Vuelo.crear_alerta(usuario, "EZE", "JFK", nil, "2026-11-01")
+      assert {:error, :parametros_invalidos} =
+               Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-30", "2026-11-01")
+
+      assert {:error, :parametros_invalidos} =
+               Vuelo.crear_alerta(usuario, "EZE", "JFK", nil, "2026-11-01")
+
       assert {:ok, _} = Vuelo.crear_alerta(usuario, "EZE", "JFK", "2026-11-15", "2026-11-15")
     end
 
@@ -549,7 +584,9 @@ defmodule LevantarVuelo.VueloTest do
 
     test "obtener/1 con Two-Step Fallback" do
       vuelo_id = "VUE-ACT-#{System.unique_integer([:positive])}"
-      {:ok, _} = Vuelo.publicar(%{
+
+      {:ok, _} =
+        Vuelo.publicar(%{
           "id" => vuelo_id,
           "origen" => "EZE",
           "destino" => "SCL",
@@ -595,9 +632,16 @@ defmodule LevantarVuelo.VueloTest do
 
     test "listar/1 filtra activos por origen" do
       id = "LISTA-FILTRO-ORIG-#{System.unique_integer([:positive])}"
-      Vuelo.publicar(%{"id" => id, "origen" => "GRU", "destino" => "EZE",
-        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}})
+
+      Vuelo.publicar(%{
+        "id" => id,
+        "origen" => "GRU",
+        "destino" => "EZE",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000,
+        "asientos" => %{"ventana" => 1}
+      })
 
       catalogo = Vuelo.listar(%{origen: "GRU"})
       ids = Enum.map(catalogo.vuelos_activos, & &1.id)
@@ -607,8 +651,14 @@ defmodule LevantarVuelo.VueloTest do
 
     test "listar/1 filtra históricos por estado" do
       id = "LISTA-FILTRO-EST-#{System.unique_integer([:positive])}"
-      VuelosHistoricos.guardar(%{id: id, origen: "EZE", destino: "MAD",
-        estado: :agotado, disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}})
+
+      VuelosHistoricos.guardar(%{
+        id: id,
+        origen: "EZE",
+        destino: "MAD",
+        estado: :agotado,
+        disponibles: %{ventana: 0, pasillo: 0, entre_asientos: 0}
+      })
 
       catalogo = Vuelo.listar(%{estado: "agotado"})
       ids = Enum.map(catalogo.vuelos_historicos, & &1.id)
@@ -619,12 +669,26 @@ defmodule LevantarVuelo.VueloTest do
     test "listar/1 filtra por disponibilidad mínima de asientos" do
       id_ok = "LISTA-FILTRO-CUPO-A-#{System.unique_integer([:positive])}"
       id_no = "LISTA-FILTRO-CUPO-B-#{System.unique_integer([:positive])}"
-      Vuelo.publicar(%{"id" => id_ok, "origen" => "EZE", "destino" => "MAD",
-        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 3}})
-      Vuelo.publicar(%{"id" => id_no, "origen" => "EZE", "destino" => "MAD",
-        "tipo_avion" => "Boeing 737", "fecha_hora" => "2026-12-01T10:00",
-        "tiempo_oferta_ms" => 120_000, "asientos" => %{"ventana" => 1}})
+
+      Vuelo.publicar(%{
+        "id" => id_ok,
+        "origen" => "EZE",
+        "destino" => "MAD",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000,
+        "asientos" => %{"ventana" => 3}
+      })
+
+      Vuelo.publicar(%{
+        "id" => id_no,
+        "origen" => "EZE",
+        "destino" => "MAD",
+        "tipo_avion" => "Boeing 737",
+        "fecha_hora" => "2026-12-01T10:00",
+        "tiempo_oferta_ms" => 120_000,
+        "asientos" => %{"ventana" => 1}
+      })
 
       catalogo = Vuelo.listar(%{min_ventana: 2})
       ids = Enum.map(catalogo.vuelos_activos, & &1.id)

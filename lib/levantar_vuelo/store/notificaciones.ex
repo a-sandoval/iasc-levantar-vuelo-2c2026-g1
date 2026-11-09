@@ -169,8 +169,10 @@ defmodule LevantarVuelo.Store.Notificaciones do
   Si la notificación es nueva y no tiene tombstone, la despacha a SseRegistry local.
   No re-difunde los registros recibidos.
   """
-  def merge_recibidas(registros, ahora \\ System.system_time(:millisecond)) when is_list(registros) do
-    for {id, usuario_id, notificacion, _timestamp, _orden, expira_en} = tupla <- registros, expira_en > ahora do
+  def merge_recibidas(registros, ahora \\ System.system_time(:millisecond))
+      when is_list(registros) do
+    for {id, usuario_id, notificacion, _timestamp, _orden, expira_en} = tupla <- registros,
+        expira_en > ahora do
       case :ets.lookup(@tab_recibidas, id) do
         [] ->
           :ets.insert(@tab_recibidas, tupla)
@@ -208,7 +210,8 @@ defmodule LevantarVuelo.Store.Notificaciones do
   Aplica el Join CvRDT de marcas de leídas (tombstones) provenientes de otro nodo.
   Aplica extensión de TTL contra `@tab_recibidas` y no re-difunde.
   """
-  def merge_leidas(registros, ahora \\ System.system_time(:millisecond)) when is_list(registros) do
+  def merge_leidas(registros, ahora \\ System.system_time(:millisecond))
+      when is_list(registros) do
     for {id, usr, timestamp, expira_en} <- registros, expira_en > ahora do
       exp_recibida =
         case :ets.lookup(@tab_recibidas, id) do

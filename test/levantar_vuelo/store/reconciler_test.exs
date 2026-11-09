@@ -68,7 +68,9 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       VuelosHistoricos.guardar(%{id: id, version: 3, estado: :agotado})
 
       # Llega respaldo remoto del vuelo cerrado
-      tupla_respaldo = {id, self(), %{id: id, version: 2}, System.system_time(:millisecond) + 60_000}
+      tupla_respaldo =
+        {id, self(), %{id: id, version: 2}, System.system_time(:millisecond) + 60_000}
+
       VuelosRespaldo.merge_registros([tupla_respaldo])
 
       # No debe insertarse en respaldo
@@ -113,10 +115,13 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
         timestamp: ahora,
         expira_en: ahora + 20_000
       }
+
       tupla_recibida_b = {id_notif_b, usuario, notif_b, ahora, 2, ahora + 20_000}
       Notificaciones.merge_recibidas([tupla_recibida_b])
 
-      [{^id_notif_b, ^usuario, _ts_b, exp_tombstone_b}] = :ets.lookup(:notificaciones_leidas, id_notif_b)
+      [{^id_notif_b, ^usuario, _ts_b, exp_tombstone_b}] =
+        :ets.lookup(:notificaciones_leidas, id_notif_b)
+
       assert exp_tombstone_b == ahora + 20_000
     end
   end
@@ -204,7 +209,11 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
         usuario_id: usuario,
         expira_en: ahora - 10_000
       }
-      :ets.insert(:notificaciones_recibidas, {notif_vencida.id, usuario, notif_vencida, ahora - 20_000, 1, ahora - 10_000})
+
+      :ets.insert(
+        :notificaciones_recibidas,
+        {notif_vencida.id, usuario, notif_vencida, ahora - 20_000, 1, ahora - 10_000}
+      )
 
       # 2. Notificación vigente
       notif_vigente = %{
@@ -212,7 +221,11 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
         usuario_id: usuario,
         expira_en: ahora + 60_000
       }
-      :ets.insert(:notificaciones_recibidas, {notif_vigente.id, usuario, notif_vigente, ahora, 1, ahora + 60_000})
+
+      :ets.insert(
+        :notificaciones_recibidas,
+        {notif_vigente.id, usuario, notif_vigente, ahora, 1, ahora + 60_000}
+      )
 
       # 3. Alerta con fecha_fin en el pasado
       alerta_vencida = {{"EZE", "MIA"}, usuario, "2020-01-01", "2020-01-10"}
@@ -225,7 +238,9 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       snapshot = Reconciler.exportar_snapshot_local()
 
       # Solo viajan las vigentes
-      ids_recibidas = Enum.map(snapshot.notificaciones.recibidas, fn {id, _, _, _, _, _} -> id end)
+      ids_recibidas =
+        Enum.map(snapshot.notificaciones.recibidas, fn {id, _, _, _, _, _} -> id end)
+
       assert notif_vigente.id in ids_recibidas
       refute notif_vencida.id in ids_recibidas
 
@@ -239,6 +254,7 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       ahora = System.system_time(:millisecond)
 
       id_notif = "notif_muerta_#{usuario}"
+
       notif_muerta = %{
         id: id_notif,
         usuario_id: usuario,

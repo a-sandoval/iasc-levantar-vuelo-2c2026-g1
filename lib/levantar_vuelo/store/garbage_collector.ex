@@ -25,7 +25,8 @@ defmodule LevantarVuelo.Store.GarbageCollector do
 
   @impl true
   def init(_opts) do
-    intervalo = Application.get_env(:levantar_vuelo, :limpieza_intervalo_ms, @intervalo_por_defecto_ms)
+    intervalo =
+      Application.get_env(:levantar_vuelo, :limpieza_intervalo_ms, @intervalo_por_defecto_ms)
 
     programar(intervalo)
     {:ok, %{intervalo: intervalo}}

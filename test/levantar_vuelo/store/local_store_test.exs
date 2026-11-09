@@ -158,7 +158,12 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
 
       vigente = %{id: "gc-vigente-#{usuario}", usuario_id: usuario, expira_en: ahora + 60_000}
       vencida = %{id: "gc-vencida-#{usuario}", usuario_id: usuario, expira_en: ahora - 1}
-      vencida_leida = %{id: "gc-vencida-leida-#{usuario}", usuario_id: usuario, expira_en: ahora - 1}
+
+      vencida_leida = %{
+        id: "gc-vencida-leida-#{usuario}",
+        usuario_id: usuario,
+        expira_en: ahora - 1
+      }
 
       for notif <- [vigente, vencida, vencida_leida], do: Notificaciones.registrar_recibida(notif)
       Notificaciones.marcar_leida(vencida_leida.id, usuario)
@@ -183,7 +188,12 @@ defmodule LevantarVuelo.Store.LocalStoreTest do
 
     test "una notificación leída no reaparece si se vuelve a registrar antes de vencer (2P-Set)" do
       usuario = "user_gc_2p_#{System.unique_integer([:positive])}"
-      notif = %{id: "gc-2p-#{usuario}", usuario_id: usuario, expira_en: System.system_time(:millisecond) + 60_000}
+
+      notif = %{
+        id: "gc-2p-#{usuario}",
+        usuario_id: usuario,
+        expira_en: System.system_time(:millisecond) + 60_000
+      }
 
       Notificaciones.registrar_recibida(notif)
       Notificaciones.marcar_leida(notif.id, usuario)

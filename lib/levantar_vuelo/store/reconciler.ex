@@ -104,7 +104,8 @@ defmodule LevantarVuelo.Store.Reconciler do
 
   @impl true
   def init(_opts) do
-    intervalo = Application.get_env(:levantar_vuelo, :anti_entropy_intervalo_ms, @intervalo_defecto_ms)
+    intervalo =
+      Application.get_env(:levantar_vuelo, :anti_entropy_intervalo_ms, @intervalo_defecto_ms)
 
     # 1. Monitoreo de altas/bajas en el grupo distribuido :pg
     {ref, pids_existentes} = :pg.monitor(:pg, @grupo_pg)
