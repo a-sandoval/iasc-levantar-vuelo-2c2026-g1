@@ -5,7 +5,6 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
     Reconciler,
     Suscripciones,
     VuelosHistoricos,
-    VuelosRespaldo,
     Notificaciones
   }
 
@@ -27,12 +26,22 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       assert length(alertas_despues) == 2
     end
 
-    test "VuelosHistoricos aplica LWW por version y elimina respaldo activo" do
+    test "VuelosHistoricos aplica LWW por version y avisa a las réplicas locales del vuelo" do
       id = "VUE-HIST-REC-#{System.unique_integer([:positive])}"
+      test_pid = self()
 
-      # Simulamos un respaldo activo en ETS
-      VuelosRespaldo.guardar(id, self(), %{id: id, version: 1, disponibles: %{}}, 60_000)
-      assert VuelosRespaldo.existe?(id)
+      # Una réplica del vuelo que sigue viva en este nodo (por ejemplo, aislada durante el cierre)
+      replica =
+        spawn(fn ->
+          :pg.join(:pg, {:vuelo, id}, self())
+          send(test_pid, :replica_lista)
+
+          receive do
+            :vuelo_cerrado_en_historico -> send(test_pid, {:avisada, self()})
+          end
+        end)
+
+      assert_receive :replica_lista, 1000
 
       # Llega histórico v2
       historico_v2 = %{
@@ -47,10 +56,10 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
 
       VuelosHistoricos.merge_registros([{id, historico_v2}])
 
-      # Debe haberse guardado el histórico y eliminado el respaldo
+      # Debe haberse guardado el histórico y avisado a la réplica local para que termine
       assert {:ok, recuperado} = VuelosHistoricos.obtener(id)
       assert recuperado.version == 2
-      refute VuelosRespaldo.existe?(id)
+      assert_receive {:avisada, ^replica}, 1000
 
       # Llega histórico con menor versión (v1) -> debe descartarse (gana v2)
       historico_v1 = %{historico_v2 | version: 1, estado: :expirado}
@@ -59,22 +68,6 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       assert {:ok, recuperado_final} = VuelosHistoricos.obtener(id)
       assert recuperado_final.version == 2
       assert recuperado_final.estado == :agotado
-    end
-
-    test "VuelosRespaldo descarta deltas de vuelos que ya están en VuelosHistoricos" do
-      id = "VUE-RESP-DISCARD-#{System.unique_integer([:positive])}"
-
-      # Registrar en VuelosHistoricos como finalizado
-      VuelosHistoricos.guardar(%{id: id, version: 3, estado: :agotado})
-
-      # Llega respaldo remoto del vuelo cerrado
-      tupla_respaldo =
-        {id, self(), %{id: id, version: 2}, System.system_time(:millisecond) + 60_000}
-
-      VuelosRespaldo.merge_registros([tupla_respaldo])
-
-      # No debe insertarse en respaldo
-      refute VuelosRespaldo.existe?(id)
     end
 
     test "Notificaciones aplica 2P-Set con extensión bidireccional de TTL" do
@@ -132,8 +125,10 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
 
       assert Map.has_key?(snapshot, :alertas)
       assert Map.has_key?(snapshot, :historicos)
-      assert Map.has_key?(snapshot, :respaldos)
       assert Map.has_key?(snapshot, :notificaciones)
+
+      # Los vuelos activos ya no viajan por gossip: su estado vive en las réplicas Raft
+      refute Map.has_key?(snapshot, :respaldos)
     end
 
     test "anti-entropy request responde con snapshot y fusiona el recibido" do
@@ -143,7 +138,6 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       snapshot_remoto = %{
         alertas: [alerta],
         historicos: [],
-        respaldos: [],
         notificaciones: %{recibidas: [], leidas: []}
       }
 
@@ -167,7 +161,6 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       snapshot_remoto = %{
         alertas: [alerta],
         historicos: [],
-        respaldos: [],
         notificaciones: %{recibidas: [], leidas: []}
       }
 

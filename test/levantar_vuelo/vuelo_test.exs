@@ -398,19 +398,29 @@ defmodule LevantarVuelo.VueloTest do
       assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
     end
 
-    test "comprar/4 responde :no_disponible, y no vuelo inexistente, mientras el actor se reinicia" do
-      vuelo_id = "VUE-REINICIANDO-#{System.unique_integer([:positive])}"
+    test "comprar/4 responde :no_disponible, y no vuelo inexistente, si el vuelo no tiene líder" do
+      vuelo_id = "VUE-SIN-LIDER-#{System.unique_integer([:positive])}"
 
-      # Estado de un vuelo abierto cuyo actor todavía no volvió a levantarse:
-      # no hay proceso ni histórico, pero sí su respaldo
-      core = LevantarVuelo.Vuelo.Core.new(params_vuelo(vuelo_id, %{"ventana" => 2}))
-      LevantarVuelo.Store.VuelosRespaldo.guardar(vuelo_id, make_ref(), core, nil)
-      on_exit(fn -> LevantarVuelo.Store.VuelosRespaldo.borrar(vuelo_id) end)
+      # Réplicas de un vuelo abierto que quedaron todas en recovering (nadie les mandó
+      # :arranque_inicial): no votan, así que no hay líder
+      peers = Enum.map(1..3, &{node(), &1})
 
-      assert Vuelo.donde_esta(vuelo_id) == :error
+      pids =
+        for peer <- peers do
+          attrs =
+            params_vuelo(vuelo_id, %{"ventana" => 2})
+            |> Map.merge(%{id: vuelo_id, replica: peer, peers: peers})
+
+          {:ok, pid} = VuelosSupervisor.iniciar_replica(attrs)
+          pid
+        end
+
+      on_exit(fn -> Enum.each(pids, &Process.exit(&1, :shutdown)) end)
+
+      assert {:ok, _pid} = Vuelo.donde_esta(vuelo_id)
       assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
 
-      # Sin respaldo sí es un vuelo inexistente
+      # Sin réplicas ni histórico sí es un vuelo inexistente
       assert {:error, :vuelo_no_encontrado} = Vuelo.comprar("#{vuelo_id}-otro", "ana", "ventana")
     end
 
@@ -492,7 +502,9 @@ defmodule LevantarVuelo.VueloTest do
 
       assert Enum.count(resultados, &match?({:ok, _}, &1)) == 1
       assert Enum.count(resultados, &(&1 == {:error, :vuelo_ya_existe})) == 19
-      assert length(:pg.get_members(:pg, {:vuelo, vuelo_id})) == 1
+
+      # Un único grupo Raft: exactamente las N réplicas del vuelo publicado
+      assert length(:pg.get_members(:pg, {:vuelo, vuelo_id})) == Vuelo.raft_config(:cluster_size)
     end
 
     test "publicar/1 rechaza asientos mal formados" do
@@ -707,6 +719,141 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, alertas} = Vuelo.listar_alertas(usuario)
 
       assert %{origen: "EZE", destino: "JFK", fecha_inicio: "2026-11-01", fecha_fin: "2026-11-30"} in alertas
+    end
+  end
+
+  # ============================================================================
+  # Réplicas Raft (las N réplicas corren en este nodo por config de test)
+  # ============================================================================
+
+  defp replicas(vuelo_id), do: :pg.get_members(:pg, {:vuelo, vuelo_id})
+
+  # nil si la réplica acaba de morir y :pg todavía no la sacó del grupo
+  defp rol(pid) do
+    :sys.get_state(pid).raft.role
+  catch
+    :exit, _ -> nil
+  end
+
+  defp lider(vuelo_id), do: Enum.find(replicas(vuelo_id), &(rol(&1) == :leader))
+
+  # Reintenta `condicion` hasta que devuelva algo truthy o se agoten los intentos
+  defp esperar(condicion, intentos \\ 100) do
+    case condicion.() do
+      resultado when resultado not in [nil, false] ->
+        resultado
+
+      _ when intentos > 0 ->
+        Process.sleep(10)
+        esperar(condicion, intentos - 1)
+
+      _ ->
+        flunk("la condición no se cumplió a tiempo")
+    end
+  end
+
+  describe "Réplicas Raft" do
+    test "publicar/1 responde con el grupo formado: una líder y el resto seguidoras" do
+      vuelo_id = "VUE-RAFT-PUB-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+
+      roles = replicas(vuelo_id) |> Enum.map(&rol/1) |> Enum.frequencies()
+      assert roles[:leader] == 1
+      assert roles[:follower] == Vuelo.raft_config(:cluster_size) - 1
+
+      # Ninguna quedó en recovering: todas son nuevas
+      refute Enum.any?(replicas(vuelo_id), &:sys.get_state(&1).raft.recovering)
+    end
+
+    test "una compra que llega a una seguidora se redirige y se confirma en la líder" do
+      vuelo_id = "VUE-RAFT-REDIR-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+
+      seguidora = Enum.find(replicas(vuelo_id), &(rol(&1) == :follower))
+      assert {:ok, compra} = Vuelo.reservar(seguidora, "ana", "ventana", "k-redir")
+      assert compra.asientos == %{ventana: 1}
+
+      # Todas las réplicas terminan aplicando la compra
+      esperar(fn ->
+        Enum.all?(replicas(vuelo_id), &(Vuelo.estado(&1).disponibles.ventana == 1))
+      end)
+    end
+
+    test "si se cae la líder, se elige otra y el vuelo sigue vendiendo sin perder compras" do
+      vuelo_id = "VUE-RAFT-CAIDA-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}))
+      {:ok, compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-antes")
+
+      lider_vieja = lider(vuelo_id)
+      Process.exit(lider_vieja, :kill)
+
+      lider_nueva = esperar(fn -> (l = lider(vuelo_id)) && l != lider_vieja && l end)
+      assert Vuelo.estado(lider_nueva).compras["k-antes"] == compra
+
+      assert {:ok, _} = Vuelo.comprar(vuelo_id, "beto", "ventana", "k-despues")
+      assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
+      assert estado.disponibles.ventana == 1
+      assert Map.keys(estado.compras) |> Enum.sort() == ["k-antes", "k-despues"]
+    end
+
+    test "una réplica reiniciada nace en recovering y se pone al día con la líder" do
+      vuelo_id = "VUE-RAFT-RECOV-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 3}))
+      {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
+
+      seguidora = Enum.find(replicas(vuelo_id), &(rol(&1) == :follower))
+      replica_id = :sys.get_state(seguidora).replica
+      Process.exit(seguidora, :kill)
+
+      # El supervisor la reinicia con los mismos attrs; vuelve vacía y se sincroniza
+      nueva =
+        esperar(fn ->
+          case :pg.get_members(:pg, {:vuelo, vuelo_id, replica_id}) do
+            [pid] when pid != seguidora -> pid
+            _ -> nil
+          end
+        end)
+
+      esperar(fn -> not :sys.get_state(nueva).raft.recovering end)
+      assert Vuelo.estado(nueva).disponibles.ventana == 2
+      assert Map.has_key?(Vuelo.estado(nueva).compras, "k1")
+    end
+
+    test "el vuelo vence aunque la líder se caiga antes de expirar" do
+      :pg.join(:pg, :cluster_eventos, self())
+      vuelo_id = "VUE-RAFT-VENCE-#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Vuelo.publicar(
+          params_vuelo(vuelo_id, %{"ventana" => 3})
+          |> Map.put("tiempo_oferta_ms", 300)
+        )
+
+      Process.exit(lider(vuelo_id), :kill)
+
+      # La nueva líder reprograma el vencimiento con lo que falta (o expira enseguida)
+      assert_receive {:evento_cluster, {:vuelo_expirado, %{id: ^vuelo_id}}}, 2_000
+      esperar(fn -> match?({:ok, %{estado: :expirado}}, VuelosHistoricos.obtener(vuelo_id)) end)
+      esperar(fn -> replicas(vuelo_id) == [] end)
+    end
+
+    test "listar/1 muestra un solo registro por vuelo aunque tenga varias réplicas" do
+      vuelo_id = "VUE-RAFT-LISTA-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+
+      ids = Enum.map(Vuelo.listar().vuelos_activos, & &1.id)
+      assert Enum.count(ids, &(&1 == vuelo_id)) == 1
+    end
+
+    test "una selección inválida se rechaza sin anotarse en el log" do
+      vuelo_id = "VUE-RAFT-VALID-#{System.unique_integer([:positive])}"
+      {:ok, _} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
+      largo_antes = length(:sys.get_state(lider(vuelo_id)).raft.log)
+
+      assert {:error, :asientos_invalidos} = Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 0})
+      assert {:error, :tipo_asiento_invalido} = Vuelo.comprar(vuelo_id, "ana", "business")
+
+      assert length(:sys.get_state(lider(vuelo_id)).raft.log) == largo_antes
     end
   end
 end

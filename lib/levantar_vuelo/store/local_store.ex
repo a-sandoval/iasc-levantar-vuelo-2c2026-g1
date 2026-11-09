@@ -13,7 +13,6 @@ defmodule LevantarVuelo.Store.LocalStore do
   @tab_alertas :suscripciones_alertas
   @tab_recibidas :notificaciones_recibidas
   @tab_leidas :notificaciones_leidas
-  @tab_respaldo :vuelos_respaldo
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -50,15 +49,6 @@ defmodule LevantarVuelo.Store.LocalStore do
 
     # 4. :notificaciones_leidas (set) - 2P-Set Conjunto de confirmación (tombstones)
     :ets.new(@tab_leidas, [
-      :named_table,
-      :public,
-      :set,
-      read_concurrency: true,
-      write_concurrency: true
-    ])
-
-    # 5. :vuelos_respaldo (set) - Último estado de cada vuelo activo, para reinicios del actor
-    :ets.new(@tab_respaldo, [
       :named_table,
       :public,
       :set,

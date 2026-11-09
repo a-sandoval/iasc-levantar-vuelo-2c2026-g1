@@ -37,4 +37,18 @@ if config_env() != :test do
     end
 
   config :libcluster, topologies: topologies
+
+  # Consenso Raft de los vuelos activos (valores por defecto en LevantarVuelo.Vuelo)
+  entero_env = fn nombre, defecto ->
+    case System.get_env(nombre) do
+      nil -> defecto
+      valor -> String.to_integer(valor)
+    end
+  end
+
+  config :levantar_vuelo, :raft,
+    cluster_size: entero_env.("RAFT_CLUSTER_SIZE", 3),
+    heartbeat_ms: entero_env.("RAFT_HEARTBEAT_MS", 50),
+    election_min_ms: entero_env.("RAFT_ELECTION_MIN_MS", 150),
+    election_max_ms: entero_env.("RAFT_ELECTION_MAX_MS", 300)
 end

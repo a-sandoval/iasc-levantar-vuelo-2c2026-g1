@@ -2,23 +2,23 @@ defmodule LevantarVuelo.Store.VuelosHistoricos do
   @moduledoc """
   Repositorio de Dominio para el catálogo de vuelos históricos (Cold Path).
 
-  Encapsula el acceso a la tabla :ets `:vuelos_historicos`.
-  Actúa además como el Remove-Set (tombstone) formal de `:vuelos_respaldo`:
-  cuando un vuelo se archiva en histórico, se elimina automáticamente de respaldos.
+  Encapsula el acceso a la tabla :ets `:vuelos_historicos`. Cuando un vuelo llega al histórico
+  (porque lo cerró una réplica local o porque llegó por replicación), se les avisa a las réplicas
+  de ese vuelo que sigan vivas en este nodo, para que terminen.
   """
 
   @tab_historicos :vuelos_historicos
 
   @doc """
   Almacena el snapshot final de un vuelo cuando este agota sus asientos o expira.
-  Elimina el respaldo activo y difunde el delta al clúster.
+  Avisa a las réplicas locales y difunde el delta al clúster.
   """
   def guardar(snapshot) do
     id = to_string(snapshot.id)
     data = if is_struct(snapshot), do: Map.from_struct(snapshot), else: snapshot
 
     :ets.insert(@tab_historicos, {id, data})
-    LevantarVuelo.Store.VuelosRespaldo.borrar(id)
+    avisar_replicas_locales(id)
     LevantarVuelo.Store.Reconciler.difundir({:vuelo_historico, {id, data}})
 
     :ok
@@ -53,7 +53,7 @@ defmodule LevantarVuelo.Store.VuelosHistoricos do
   @doc """
   Aplica el Join CvRDT con registros históricos remotos.
   En caso de colisión de ID, gana la versión estrictamente mayor.
-  Al insertar o actualizar en histórico, borra de :vuelos_respaldo y no re-difunde.
+  Al insertar o actualizar, avisa a las réplicas locales del vuelo. No re-difunde.
   """
   def merge_registros(registros) when is_list(registros) do
     for {id, data} <- registros do
@@ -64,7 +64,7 @@ defmodule LevantarVuelo.Store.VuelosHistoricos do
       case :ets.lookup(@tab_historicos, id_str) do
         [] ->
           :ets.insert(@tab_historicos, {id_str, data_map})
-          LevantarVuelo.Store.VuelosRespaldo.borrar(id_str)
+          avisar_replicas_locales(id_str)
 
         [{^id_str, actual}] ->
           actual_map = if is_struct(actual), do: Map.from_struct(actual), else: actual
@@ -72,9 +72,18 @@ defmodule LevantarVuelo.Store.VuelosHistoricos do
 
           if nueva_version > actual_version do
             :ets.insert(@tab_historicos, {id_str, data_map})
-            LevantarVuelo.Store.VuelosRespaldo.borrar(id_str)
+            avisar_replicas_locales(id_str)
           end
       end
+    end
+
+    :ok
+  end
+
+  # Una réplica que estuvo aislada durante el cierre termina apenas el histórico llega a su nodo
+  defp avisar_replicas_locales(id) do
+    for pid <- :pg.get_local_members(:pg, {:vuelo, id}), pid != self() do
+      send(pid, :vuelo_cerrado_en_historico)
     end
 
     :ok
