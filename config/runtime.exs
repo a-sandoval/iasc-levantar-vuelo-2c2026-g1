@@ -5,11 +5,26 @@ if config_env() != :test do
   config :levantar_vuelo, port: port
 
   # Configuración dual de clustering con libcluster
+  k8s_service = System.get_env("K8S_HEADLESS_SERVICE")
+  k8s_app_name = System.get_env("K8S_APP_NAME") || "levantar_vuelo"
   cluster_nodes_env = System.get_env("CLUSTER_NODES") || System.get_env("CLUSTER_HOSTS")
 
   topologies =
     cond do
-      # 1. Contenedores Docker / Kubernetes con nombres de nodo explícitos
+      # 1. Kubernetes con DNS de Headless Service
+      k8s_service ->
+        [
+          k8s_dns: [
+            strategy: Cluster.Strategy.Kubernetes.DNS,
+            config: [
+              service: k8s_service,
+              application_name: k8s_app_name,
+              polling_interval: 1_000
+            ]
+          ]
+        ]
+
+      # 2. Contenedores Docker / Kubernetes con nombres de nodo explícitos
       cluster_nodes_env ->
         hosts =
           cluster_nodes_env
@@ -23,7 +38,7 @@ if config_env() != :test do
           ]
         ]
 
-      # 2. Pruebas locales con múltiples terminales iex (--sname o --name)
+      # 3. Pruebas locales con múltiples terminales iex (--sname o --name)
       Node.alive?() or System.get_env("CLUSTER_LOCAL") in ["true", "1"] ->
         [
           local_epmd: [
@@ -31,7 +46,7 @@ if config_env() != :test do
           ]
         ]
 
-      # 3. Mononodo sin distribución activa
+      # 4. Mononodo sin distribución activa
       true ->
         []
     end

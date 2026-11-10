@@ -412,3 +412,93 @@ sequenceDiagram
 ```
 
 Imagen exportada: [`secuencia-caida-lider.png`](secuencia-caida-lider.png)
+
+---
+
+## 10. Arquitectura de Despliegue Elástico en Kubernetes (Fase 4: HPA + Ingress + Headless DNS)
+
+Muestra la topología de la Fase 4 sobre **`kind`**. El árbol de supervisión OTP interno de cada Pod es idéntico al del Diagrama 1, agregando en la capa perimetral de Kubernetes:
+1. **NGINX Ingress Controller (`localhost:8080`):** punto de entrada único con **Rate Limiting** (`150 req/s`, ráfaga `5x`, rechazo con `429 Too Many Requests`) y soporte de streaming SSE sin buffering (`X-Accel-Buffering: no`).
+2. **Separación de Services:**
+   - `levantar-vuelo` (**ClusterIP**): enruta tráfico HTTP únicamente hacia los Pods que superaron `GET /health/ready` (es decir, que ya se conectaron a la malla Erlang).
+   - `levantar-vuelo-headless` (**Headless DNS**, `clusterIP: None`, `publishNotReadyAddresses: true`): publica los registros A de todos los Pods desde su creación para que `libcluster` (`Cluster.Strategy.Kubernetes.DNS`) los descubra y conecte antes de abrir el tráfico HTTP.
+3. **Observabilidad y Autoescalado 100% en memoria:** `metrics-server` consulta el uso de CPU/RAM al Kubelet cada 15s y alimenta tanto a **`k9s`** como al **`HorizontalPodAutoscaler`** (`minReplicas: 3`, `maxReplicas: 5`, target `40%` CPU).
+
+```mermaid
+graph TD
+    Client["Cliente HTTP / k6 / Scripts<br>(http://localhost:8080)"]
+    
+    subgraph K8s_Cluster ["Clúster Kubernetes (kind — namespace: levantar-vuelo)"]
+        Ingress["NGINX Ingress Controller<br>• Rate Limit: 150 rps (429)<br>• SSE proxy-buffering: off"]
+        SvcHTTP["Service ClusterIP (levantar-vuelo:4000)<br><i>Solo Pods con Readiness = OK</i>"]
+        SvcDNS["Headless Service (levantar-vuelo-headless)<br><i>clusterIP: None (publishNotReadyAddresses: true)</i>"]
+        
+        subgraph Mesh_BEAM ["Malla Distribuida Erlang / BEAM (:pg + Multi-Raft + CvRDT)"]
+            Pod1["Pod 1 (Base)<br>levantar_vuelo@10.244.0.x"]
+            Pod2["Pod 2 (Base)<br>levantar_vuelo@10.244.0.y"]
+            Pod3["Pod 3 (Base)<br>levantar_vuelo@10.244.0.z"]
+            Pod4["Pod 4 (Elástico HPA)<br>levantar_vuelo@10.244.0.w"]
+            Pod5["Pod 5 (Elástico HPA)<br>levantar_vuelo@10.244.0.v"]
+        end
+        
+        Metrics["Metrics Server<br><i>(--metric-resolution=15s)</i>"]
+        HPA["HorizontalPodAutoscaler<br><i>min: 3 | max: 5 | CPU > 40%</i>"]
+    end
+
+    Client -->|"HTTP / SSE"| Ingress
+    Ingress -->|"Balanceo L7"| SvcHTTP
+    SvcHTTP -->|"Tráfico a Pods Ready"| Pod1 & Pod2 & Pod3 & Pod4 & Pod5
+    
+    SvcDNS -.->|"Descubrimiento DNS (libcluster cada 1s)"| Pod1 & Pod2 & Pod3 & Pod4 & Pod5
+    
+    Metrics -.->|"Recolecta cgroups CPU/RAM"| Pod1 & Pod2 & Pod3 & Pod4 & Pod5
+    HPA -->|"Lee % CPU"| Metrics
+    HPA ==>|"Scale-Up (3 -> 5)<br>Scale-Down (5 -> 3)"| Mesh_BEAM
+```
+
+---
+
+## 11. Diagrama de Secuencia: Scale-Up y Scale-Down del HPA sin Pérdida de Quórum Raft
+
+Explica cómo interactúa el autoescalador de Kubernetes con el protocolo Multi-Raft en dos momentos críticos:
+1. **En el Scale-Up ($3 \to 5$ Pods):** el `Pod 5` recién creado **no recibe peticiones de `k6`** hasta que `libcluster` lo une a la malla DNS y `GET /health/ready` devuelve `200 OK` (evitando errores `503` por *cold-start*).
+2. **En el Scale-Down ($5 \to 3$ Pods):** si un vuelo `VUE-1` fue publicado cuando había 5 Pods y sus 3 réplicas quedaron en `Pod 1` (`{P1, 1}`), `Pod 2` (`{P2, 2}`) y `Pod 5` (`{P5, 3}`), cuando el HPA apaga el `Pod 5` por baja de CPU:
+   - El vuelo conserva mayoría ($2/3$) en `Pod 1` y `Pod 2` y sigue vendiendo sin interrupción.
+   - La líder en `Pod 1` detecta que `{P5, 3}` desapareció de `:pg` y que el nodo `P5` ya no existe en `Node.list()`.
+   - Como en nuestra implementación `peer = {nodo_original, numero}` es un **identificador lógico opaco** y el ruteo real de mensajes Raft va por `:pg` (`{:vuelo, id, peer}`), la función [`nodo_destino_recreacion/2`](../lib/levantar_vuelo/vuelo.ex) elige un Pod vivo que no tenga réplica de ese vuelo (ej. `Pod 3`) y levanta allí la réplica `{P5, 3}` en modo `recovering: true`.
+   - La réplica se pone al día por `AppendEntries`, sale de `recovering` y el vuelo **recupera sus 3/3 réplicas en 3 Pods físicos distintos** sin necesidad de reconfigurar la membresía Raft (*Joint Consensus*).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant HPA as Kubernetes HPA / Kubelet
+    participant P5 as Pod 5 (Elástico)
+    participant P1 as Pod 1 (Líder VUE-1: {P1,1})
+    participant P2 as Pod 2 (Seguidora VUE-1: {P2,2})
+    participant P3 as Pod 3 (Sin réplica de VUE-1)
+
+    Note over HPA, P3: FASE A — Scale-Up bajo pico de CPU (3 -> 5 Pods)
+    HPA->>P5: Crea Pod 5 (Container Running)
+    HPA->>P5: GET /health/ready
+    P5-->>HPA: 503 Not Ready (Node.list() == [])
+    Note over P5: Ingress NO le envía tráfico todavía
+    P5->>P1: libcluster DNS connect + Handshake Anti-Entropy ETS
+    HPA->>P5: GET /health/ready
+    P5-->>HPA: 200 OK (nodos_conectados >= 2)
+    Note over HPA, P5: Pod 5 entra al Service y aloja réplicas de vuelos nuevos (ej. {P5, 3} de VUE-1)
+
+    Note over HPA, P3: FASE B — Scale-Down cuando baja la carga (5 -> 3 Pods)
+    HPA->>P5: SIGTERM (Terminating Pod 5)
+    Note over P5: Muere la réplica {P5, 3} y el nodo P5 sale de Node.list()
+    Note over P1, P2: VUE-1 sigue activo y vendiendo con mayoría 2/3 ({P1,1} y {P2,2})
+
+    P1->>P1: Heartbeat: {P5, 3} falta hace >1s y P5 no está en Node.list()
+    P1->>P1: nodo_destino_recreacion/2 elige un Pod libre conectado -> Pod 3
+    P1->>P3: :erpc.cast iniciar_replica(id: VUE-1, replica: {P5, 3})
+    Note over P3: Nace {P5, 3} en Pod 3 con recovering: true (no vota aún)
+    P3->>P1: startup_handshake ({:vuelo, VUE-1, {P1, 1}})
+    P1->>P3: AppendEntries (envía todo el log histórico de VUE-1)
+    Note over P3: Aplica el log en Vuelo.Core y sale de recovering (recovering = false)
+    Note over P1, P3: VUE-1 vuelve a tener 3/3 réplicas activas en 3 Pods distintos (P1, P2, P3)
+```
+

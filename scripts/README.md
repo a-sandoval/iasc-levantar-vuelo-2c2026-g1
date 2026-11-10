@@ -8,6 +8,8 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 | [`integracion.sh`](./integracion.sh) | Recorre el flujo completo y verifica cada respuesta | `curl` |
 | [`cluster_test.sh`](./cluster_test.sh) | Verifica la replicación distribuida AP entre 3 nodos (Fase 2) | `curl`, `jq` |
 | [`cluster_resiliencia.sh`](./cluster_resiliencia.sh) | Concurrencia cruzada, caída real de un nodo Docker (`docker stop/start`), migración SSE y caída del nodo líder de un vuelo (Raft, Fase 3) | `curl`, `docker`, `jq` |
+| [`k8s_resiliencia.sh`](./k8s_resiliencia.sh) | Resiliencia, partición, migración SSE y muerte real del Pod líder (`kubectl delete pod`) con auto-healing sobre Kubernetes (Fase 4) | `curl`, `kubectl`, `jq` |
+| [`k6_hpa.js`](./k6_hpa.js) | Prueba de carga con `k6` para disparar el HPA (3 -> 5 -> 3 Pods) y verificar Rate Limiting (429) en el Ingress NGINX | `k6` |
 | [`caida.sh`](./caida.sh) | Mata una réplica de un vuelo y verifica que el vuelo sigue sin perder ventas | `curl`, `elixir` |
 | [`ver_notificaciones.sh`](./ver_notificaciones.sh) | Muestra en vivo las notificaciones de un usuario | `curl` |
 | [`carrera.sh`](./carrera.sh) | Lanza una prueba de concurrencia completa con un solo comando | `curl` |
@@ -381,3 +383,51 @@ nodo2@nodo2 leader recovering=false ventana=7 compras=3
 ```
 
 Termina con `TODAS LAS PRUEBAS DE RESILIENCIA EN CLÚSTER PASARON EXITOSAMENTE.` o con `[FALLA]` y código de salida 1. Si falla con un contenedor detenido, el script lo vuelve a levantar antes de salir.
+
+---
+
+## Clúster Kubernetes (`kind` + NGINX Ingress + HPA, Fase 4)
+
+Levantar y apagar el clúster local `kind` (mapeado en `http://localhost:8080`):
+
+```bash
+./k8s/up.sh
+```
+
+```bash
+./k8s/down.sh
+```
+
+Todos los scripts de integración y concurrencia funcionan directamente contra el Ingress de Kubernetes pasando `http://localhost:8080` como URL:
+
+```bash
+./scripts/smoke_test.sh http://localhost:8080
+./scripts/integracion.sh --misma-consola http://localhost:8080
+./scripts/carrera.sh mezclados --misma-consola http://localhost:8080
+```
+
+### `k8s_resiliencia.sh`: resiliencia, caos y auto-healing en Kubernetes
+
+Equivalente nativo en Kubernetes de `cluster_resiliencia.sh`, usando `kubectl` y el Ingress (`http://localhost:8080`):
+
+```bash
+./scripts/k8s_resiliencia.sh [INGRESS_URL]
+```
+
+| Escenario | Qué verifica |
+| :--- | :--- |
+| 1. Concurrencia cruzada | Publica un vuelo con 9 asientos y lanza 3 compras paralelas a través del Ingress; se agota sin sobreventa |
+| 2. Aislamiento de Pod y Anti-Entropy | Aísla el 3er Pod, crea una alerta y agota un vuelo en la mayoría (2/3), reconecta el Pod y verifica que recupera la alerta y el histórico (`410 Gone`) |
+| 3. Migración de sesión SSE | Recibe una notificación pendiente por SSE a través del Ingress y verifica que al reconectar el tombstone 2P-Set evita duplicados |
+| 4. Muerte real del Pod líder (`kubectl delete pod`) | Localiza en qué Pod está la réplica líder del vuelo y elimina ese Pod con `kubectl delete pod --grace-period=0 --force`. Las 2 réplicas sobrevivientes eligen nuevo líder, se sigue comprando sin perder ventas, Kubernetes levanta el Pod de reemplazo (*auto-healing*) y la líder reubica y sincroniza la 3ra réplica (`recovering=false`) |
+
+### `k6_hpa.js`: escalado horizontal (HPA) y Rate Limiting con `k6`
+
+```bash
+# Modo 1 (por defecto): Escalado automático HPA (3 -> 5 -> 3 Pods)
+k6 run scripts/k6_hpa.js
+
+# Modo 2: Ráfaga de Rate Limiting en NGINX Ingress (200 OK vs 429 Too Many Requests)
+MODO=ratelimit k6 run scripts/k6_hpa.js
+```
+

@@ -1,0 +1,147 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: levantar-vuelo
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: levantar-vuelo-headless
+  namespace: levantar-vuelo
+  labels:
+    app: levantar-vuelo
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: levantar-vuelo
+  ports:
+    - name: erlang-epmd
+      port: 4369
+      targetPort: 4369
+    - name: http
+      port: 4000
+      targetPort: 4000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: levantar-vuelo
+  namespace: levantar-vuelo
+  labels:
+    app: levantar-vuelo
+spec:
+  type: ClusterIP
+  selector:
+    app: levantar-vuelo
+  ports:
+    - name: http
+      port: 4000
+      targetPort: 4000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: levantar-vuelo
+  namespace: levantar-vuelo
+  labels:
+    app: levantar-vuelo
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: levantar-vuelo
+  template:
+    metadata:
+      labels:
+        app: levantar-vuelo
+    spec:
+      containers:
+        - name: levantar-vuelo
+          image: levantar-vuelo:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 4000
+            - name: epmd
+              containerPort: 4369
+          env:
+            # Limita la tabla de puertos Erlang para evitar prealocar 1.6GB en contenedores
+            - name: ERL_MAX_PORTS
+              value: "65536"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: RELEASE_DISTRIBUTION
+              value: "name"
+            - name: RELEASE_NODE
+              value: "levantar_vuelo@$(POD_IP)"
+            - name: RELEASE_COOKIE
+              value: "levantar_vuelo_cluster_secret"
+            - name: K8S_HEADLESS_SERVICE
+              value: "levantar-vuelo-headless"
+            - name: K8S_APP_NAME
+              value: "levantar_vuelo"
+            - name: PORT
+              value: "4000"
+            - name: MIN_PEERS
+              value: "1"
+            # Limitamos a 2 schedulers (+S 2:2) para cgroups de 100m-300m y apagamos busy-wait
+            - name: ERL_FLAGS
+              value: "+S 2:2 +sbwt none +sbwtdcpu none +sbwtdio none"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 4000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 4000
+            initialDelaySeconds: 5
+            periodSeconds: 3
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 100Mi
+            limits:
+              cpu: 300m
+              memory: 300Mi
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: levantar-vuelo-hpa
+  namespace: levantar-vuelo
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: levantar-vuelo
+  minReplicas: 3
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 40
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 10
+    scaleDown:
+      stabilizationWindowSeconds: 45
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 25

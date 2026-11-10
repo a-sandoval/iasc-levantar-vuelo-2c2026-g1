@@ -328,6 +328,54 @@ defmodule LevantarVuelo.Web.Router do
     end
   end
 
+  # GET /health - LivenessProbe y telemetría de BEAM
+  get "/health" do
+    json_response(conn, 200, %{
+      status: "ok",
+      nodo: to_string(node()),
+      nodos_conectados: Enum.map(Node.list(), &to_string/1),
+      total_nodos_conectados: length(Node.list()),
+      schedulers: :erlang.system_info(:schedulers_online),
+      memoria_mb: Float.round(:erlang.memory(:total) / 1024 / 1024, 2),
+      memoria_detalle: Map.new(:erlang.memory()),
+      procesos: :erlang.system_info(:process_count)
+    })
+  end
+
+  # GET /health/ready - ReadinessProbe: verifica conectividad a la malla Erlang en cluster
+  get "/health/ready" do
+    min_peers =
+      cond do
+        System.get_env("MIN_PEERS") ->
+          String.to_integer(System.get_env("MIN_PEERS"))
+
+        System.get_env("K8S_HEADLESS_SERVICE") ->
+          1
+
+        true ->
+          0
+      end
+
+    conectados = length(Node.list())
+
+    if conectados >= min_peers do
+      json_response(conn, 200, %{
+        status: "ready",
+        nodo: to_string(node()),
+        nodos_conectados: Enum.map(Node.list(), &to_string/1),
+        total_nodos_conectados: conectados
+      })
+    else
+      json_response(conn, 503, %{
+        status: "not_ready",
+        nodo: to_string(node()),
+        nodos_conectados: Enum.map(Node.list(), &to_string/1),
+        total_nodos_conectados: conectados,
+        min_requeridos: min_peers
+      })
+    end
+  end
+
   match _ do
     json_response(conn, 404, %{error: "ruta_no_encontrada"})
   end

@@ -29,10 +29,33 @@ Sistema concurrente y distribuido de reserva y compra de pasajes en ofertas de a
 
 ---
 
-## 2. Requisitos
+## 2. Requisitos según el Modo de Ejecución
 
+El sistema puede ejecutarse en **3 modos** distintos según qué fase se quiera probar:
+
+### Modo A — Local en Nodo Único (Fase 1)
 * **Elixir 1.17+** y **Erlang/OTP 27**
-* *(Opcional)*: **Docker & Docker Compose** (para pruebas de empaquetado multi-nodo)
+
+### Modo B — Clúster Fijo de 3 Nodos con Docker Compose (Fases 2 y 3)
+* **Docker** y **Docker Compose**
+* `curl` y `jq` (para los scripts de prueba)
+
+### Modo C — Clúster Elástico en Kubernetes con HPA y Rate Limiting (Fase 4)
+* **Docker Desktop** (o Docker Engine en Linux) corriendo
+* **`kind`** (Kubernetes in Docker): crea el clúster local de Kubernetes dentro de un contenedor Docker
+* **`kubectl`**: cliente oficial de línea de comandos para operar el clúster
+* **`k6`**: herramienta de carga para disparar el autoescalado horizontal (HPA) y probar el Rate Limiting (429)
+* **`k9s`** *(opcional, recomendado)*: interfaz visual en terminal para monitorear en vivo CPU, memoria, logs y el escalado de Pods ($3 \to 5 \to 3$)
+
+Instalación rápida de herramientas de Kubernetes en **macOS** (con Homebrew):
+```bash
+brew install kind kubectl k6 k9s jq
+```
+
+Instalación rápida en **Windows** (con `winget`):
+```powershell
+winget install Kubernetes.kind Kubernetes.kubectl GrafanaLabs.k6 Derailed.k9s jqlang.jq
+```
 
 ---
 
@@ -89,6 +112,8 @@ La API expone los siguientes endpoints sobre el puerto `4000` (o `4001..4003` en
 | `GET` | `/vuelos/:id/reservas` | Consulta el historial de compras de un vuelo. Two-Step Fallback: memoria activa $\to$ histórico ETS $\to$ 404 | Path param: `:id` | `200 OK`, `404 Not Found` |
 | `POST` | `/reservas` | Compra atómica de uno o varios asientos, con descuento de stock e idempotencia | JSON: `vuelo_id`, `usuario_id`, `tipo_asiento` (un asiento) **o** `asientos` (varios, p. ej. `{"ventana": 2, "pasillo": 1}`; o lista `[{"tipo_asiento": ..., "cantidad": ...}]`). `tipo_asiento` es nulleable: `null` u omitido pide un asiento sin preferencia, `idempotency_key` *(opc)* | `200 OK`, `409 Conflict`, `410 Gone`, `400 Bad Request`, `404 Not Found`, `503 Service Unavailable` |
 | `GET` | `/notificaciones/stream` | Canal de streaming Server-Sent Events (SSE) | Query param: `?usuario_id=...` | `200 OK` (chunked), `400 Bad Request` |
+| `GET` | `/health` | Sonda de vida (*Liveness Probe*) y telemetría en memoria de la BEAM (`schedulers`, `memoria_mb`, `procesos`, `nodos_conectados`) | — | `200 OK` |
+| `GET` | `/health/ready` | Sonda de preparación (*Readiness Probe*): responde `200` recién cuando el Pod se unió a la malla Erlang (`libcluster`) | — | `200 OK`, `503 Service Unavailable` |
 
 ---
 
@@ -465,9 +490,9 @@ Disponés de 3 vías adicionales para validar la solución completa:
 
 ---
 
-## 7. Despliegue con Docker Compose (Clúster Multinodo — Preparación Fase 2/4)
+## 7. Despliegue con Docker Compose (Clúster Fijo de 3 Nodos — Fases 2 y 3)
 
-Si deseás validar el empaquetado en release y la malla de nodos BEAM interconectados mediante `libcluster`:
+Empaqueta el proyecto con el [`Dockerfile`](./Dockerfile) multi-etapa (Mix Release sobre OTP 27) y levanta 3 contenedores interconectados por `libcluster` (estrategia `Cluster.Strategy.Epmd`):
 
 | Servicio | Nodo BEAM | Puerto HTTP Host |
 | :--- | :--- | :--- |
@@ -477,12 +502,78 @@ Si deseás validar el empaquetado en release y la malla de nodos BEAM interconec
 
 ```bash
 # Iniciar clúster de 3 nodos
-docker compose build
-docker compose up -d
+docker compose up -d --build
 
-# Probar smoke test contra el nodo 1 del contenedor
-./scripts/smoke_test.sh http://localhost:4001
+# Probar replicación AP (Fase 2) y resiliencia Raft con caída de nodo líder (Fase 3)
+./scripts/cluster_test.sh
+./scripts/cluster_resiliencia.sh
 
 # Detener clúster
 docker compose down
+```
+
+---
+
+## 8. Despliegue en Kubernetes con Autoescalado (HPA) y Rate Limiting (Fase 4)
+
+En la Fase 4 el sistema corre sobre un clúster local de Kubernetes (**`kind`**) expuesto en **`http://localhost:8080`** a través de un **NGINX Ingress Controller**. Los Pods utilizan la **misma imagen compilada por el [`Dockerfile`](./Dockerfile)** de la raíz (`levantar-vuelo:latest`), inyectada directamente dentro de `kind` sin necesidad de subirla a Docker Hub.
+
+### 8.1 Qué hace cada archivo de la carpeta [`k8s/`](./k8s/)
+
+| Archivo | Rol en la arquitectura |
+| :--- | :--- |
+| [`k8s/kind-config.yaml`](./k8s/kind-config.yaml) | Configura el nodo `control-plane` de `kind` con la etiqueta `ingress-ready=true` y mapea el puerto `80` del Ingress al puerto **`8080`** de tu máquina (`http://localhost:8080`). |
+| [`k8s/ingress-nginx.yaml`](./k8s/ingress-nginx.yaml) | Manifiesto oficial del **NGINX Ingress Controller** para `kind` guardado localmente en el repo (evita depender de descargas externas). |
+| [`k8s/metrics-server.yaml`](./k8s/metrics-server.yaml) | Instala **`metrics-server`** con `--kubelet-insecure-tls` y `--metric-resolution=15s` para recolectar CPU y memoria de los contenedores cada 15 segundos y alimentar al HPA y a `k9s`. |
+| [`k8s/levantar-vuelo-complete.yaml`](./k8s/levantar-vuelo-complete.yaml) | Define en el namespace `levantar-vuelo`:<br>1. **Headless Service (`levantar-vuelo-headless`)**: publica las IPs DNS de los Pods (`publishNotReadyAddresses: true`) para que `libcluster` (`Cluster.Strategy.Kubernetes.DNS`) arme la malla Erlang.<br>2. **ClusterIP Service (`levantar-vuelo`)**: balancea el tráfico HTTP hacia los Pods en estado `Ready`.<br>3. **Deployment (`levantar-vuelo`)**: arranca con 3 réplicas, configura la BEAM para contenedores (`ERL_MAX_PORTS=65536`, `+S 2:2 +sbwt none`), fija `requests.cpu: 100m` / `limits.cpu: 300m` y separa `livenessProbe` (`/health`) de `readinessProbe` (`/health/ready`).<br>4. **HorizontalPodAutoscaler (`levantar-vuelo-hpa`)**: escala automáticamente entre **3 y 5 Pods** cuando la utilización promedio de CPU supera el `40%`, y desescala de a 1 Pod cada 25s tras 45s de enfriamiento. |
+| [`k8s/ingress.yaml`](./k8s/ingress.yaml) | Configura el Ingress en `localhost:8080` con **Rate Limiting nativo en NGINX** (`limit-rps: "150"`, `limit-burst-multiplier: "5"`, `limit-req-status-code: "429"`) y desactiva el buffering (`proxy-buffering: "off"`) para streaming SSE. |
+| [`k8s/up.sh`](./k8s/up.sh) y [`k8s/down.sh`](./k8s/down.sh) | Automatizan de punta a punta la creación del clúster, el `docker build`, la carga de la imagen en `kind`, el despliegue de todos los manifiestos y el apagado limpio. |
+
+### 8.2 Levantar el clúster de Kubernetes (un solo comando)
+
+*(Si tenías `docker compose` o `mix run` prendidos, cerralos antes para liberar recursos).*
+
+```bash
+./k8s/up.sh
+```
+
+Una vez que termina, deja configurado el contexto de `kubectl` en el namespace `levantar-vuelo`. Podés abrir el monitor visual en otra consola con:
+
+```bash
+k9s
+```
+*(Comandos útiles dentro de `k9s`: `:pods` para ver los Pods con su `%CPU` y `MEM`, `:hpa` para ver el autoescalador, `l` sobre un Pod para ver sus logs `[Raft]` en vivo, `Ctrl+D` sobre un Pod para matarlo y ver el auto-healing).*
+
+### 8.3 Probar todos los casos funcionales y de resiliencia sobre Kubernetes
+
+Todos los scripts del proyecto funcionan directamente contra el Ingress de Kubernetes pasando `http://localhost:8080`:
+
+```bash
+# 1. Flujo funcional completo (44 verificaciones: alertas, publicación, compras, histórico, vencimiento y SSE)
+./scripts/integracion.sh --misma-consola http://localhost:8080
+
+# 2. Carrera de concurrencia por asientos
+./scripts/carrera.sh mezclados --misma-consola http://localhost:8080
+
+# 3. Suite de Caos y Resiliencia en Kubernetes (concurrencia, partición Anti-Entropy,
+#    migración SSE y muerte real del Pod Líder Raft con kubectl delete pod + auto-healing)
+./scripts/k8s_resiliencia.sh
+```
+
+### 8.4 Probar el Autoescalado Horizontal (HPA) y el Rate Limiting con `k6`
+
+Con `k9s` abierto en `:pods` o `:hpa` en una terminal, ejecutá en otra:
+
+```bash
+# Prueba 1: Autoescalado HPA (sube la carga de CPU -> escala de 3 a 5 Pods -> frena -> vuelve a 3 Pods)
+k6 run scripts/k6_hpa.js
+
+# Prueba 2: Rate Limiting en el Ingress NGINX (ráfaga de 250 req/s -> ~80% 200 OK y ~20% bloqueadas con 429)
+MODO=ratelimit k6 run scripts/k6_hpa.js
+```
+
+### 8.5 Apagar y eliminar el clúster de Kubernetes
+
+```bash
+./k8s/down.sh
 ```

@@ -23,6 +23,7 @@ defmodule LevantarVuelo.Web.SseController do
       |> put_resp_header("content-type", "text/event-stream")
       |> put_resp_header("cache-control", "no-cache")
       |> put_resp_header("connection", "keep-alive")
+      |> put_resp_header("x-accel-buffering", "no")
       |> send_chunked(200)
 
     # 1. Fase PUSH: Suscripción previa al Registry para evitar ventana de carrera

@@ -1084,6 +1084,42 @@ defmodule LevantarVuelo.Web.RouterTest do
 
       assert conn.status == 200
       assert get_resp_header(conn, "content-type") == ["text/event-stream"]
+      assert get_resp_header(conn, "x-accel-buffering") == ["no"]
+    end
+  end
+
+  describe "Health checks" do
+    test "GET /health responde 200 con telemetría de BEAM" do
+      conn = conn(:get, "/health") |> Router.call(@opts)
+      assert conn.status == 200
+      body = Jason.decode!(conn.resp_body)
+      assert body["status"] == "ok"
+      assert is_binary(body["nodo"])
+      assert is_list(body["nodos_conectados"])
+      assert is_integer(body["schedulers"])
+      assert is_float(body["memoria_mb"])
+      assert is_integer(body["procesos"])
+    end
+
+    test "GET /health/ready responde 200 en modo local/mononodo" do
+      conn = conn(:get, "/health/ready") |> Router.call(@opts)
+      assert conn.status == 200
+      body = Jason.decode!(conn.resp_body)
+      assert body["status"] == "ready"
+    end
+
+    test "GET /health/ready responde 503 si MIN_PEERS exige más nodos de los conectados" do
+      System.put_env("MIN_PEERS", "99")
+
+      on_exit(fn ->
+        System.delete_env("MIN_PEERS")
+      end)
+
+      conn = conn(:get, "/health/ready") |> Router.call(@opts)
+      assert conn.status == 503
+      body = Jason.decode!(conn.resp_body)
+      assert body["status"] == "not_ready"
+      assert body["min_requeridos"] == 99
     end
   end
 end
