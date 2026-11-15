@@ -414,20 +414,47 @@ Equivalente nativo en Kubernetes de `cluster_resiliencia.sh`, usando `kubectl` y
 ./scripts/k8s_resiliencia.sh [INGRESS_URL]
 ```
 
-| Escenario | Qué verifica |
+Ejecuta 4 fases de pruebas de caos e inyección de fallas en caliente:
+
+| Escenario | Mecánica técnica y qué verifica |
 | :--- | :--- |
-| 1. Concurrencia cruzada | Publica un vuelo con 9 asientos y lanza 3 compras paralelas a través del Ingress; se agota sin sobreventa |
-| 2. Aislamiento de Pod y Anti-Entropy | Aísla el 3er Pod, crea una alerta y agota un vuelo en la mayoría (2/3), reconecta el Pod y verifica que recupera la alerta y el histórico (`410 Gone`) |
-| 3. Migración de sesión SSE | Recibe una notificación pendiente por SSE a través del Ingress y verifica que al reconectar el tombstone 2P-Set evita duplicados |
-| 4. Muerte real del Pod líder (`kubectl delete pod`) | Localiza en qué Pod está la réplica líder del vuelo y elimina ese Pod con `kubectl delete pod --grace-period=0 --force`. Las 2 réplicas sobrevivientes eligen nuevo líder, se sigue comprando sin perder ventas, Kubernetes levanta el Pod de reemplazo (*auto-healing*) y la líder reubica y sincroniza la 3ra réplica (`recovering=false`) |
+| **1. Concurrencia cruzada** | Publica un vuelo con 9 asientos y lanza 3 compras paralelas a través del Ingress; balanceadas entre los Pods, se agota sin sobreventa (0 sobreventas). |
+| **2. Aislamiento de Pod y Anti-Entropy** | Desconecta el 3er Pod de la malla Erlang (`Node.disconnect/1`), crea una alerta y agota un vuelo en la mayoría (2/3). Al reconectar (`Node.connect/1`), el evento `:nodeup` dispara automáticamente el handshake Anti-Entropy ETS; verifica que el Pod aislado recupere la alerta y el histórico (`410 Gone`). |
+| **3. Migración de sesión SSE** | Simula la caída de una conexión SSE con notificaciones pendientes y su reconexión a través del balanceador; verifica que el tombstone del CRDT 2P-Set replicado evite la entrega de notificaciones duplicadas. |
+| **4. Muerte real del Pod líder y Auto-Healing** | 1. Localiza qué Pod físico aloja la réplica líder del vuelo consultando `:pg`.<br>2. Elimina el Pod abruptamente con `kubectl delete pod --grace-period=0 --force`.<br>3. Comprueba que las réplicas sobrevivientes eligen nuevo líder en milisegundos y atienden compras sin perder ventas.<br>4. Espera a que Kubernetes cree el Pod de reemplazo (*auto-healing*).<br>5. Verifica que la líder detecta el Pod nuevo, reubica la 3ra réplica mediante [`nodo_destino_recreacion/2`](../lib/levantar_vuelo/vuelo.ex), completa el catch-up por `AppendEntries` (`recovering=false`) y el clúster vuelve a quedar con sus 3/3 réplicas sincronizadas. |
+
+---
 
 ### `k6_hpa.js`: escalado horizontal (HPA) y Rate Limiting con `k6`
 
-```bash
-# Modo 1 (por defecto): Escalado automático HPA (3 -> 5 -> 3 Pods)
-k6 run scripts/k6_hpa.js
+Script de pruebas de volumen, estrés y validación perimetral con dos modos de operación:
 
-# Modo 2: Ráfaga de Rate Limiting en NGINX Ingress (200 OK vs 429 Too Many Requests)
+#### Modo 1 (por defecto): Escalado automático HPA (3 -> 5 -> 3 Pods)
+
+```bash
+k6 run scripts/k6_hpa.js
+```
+
+* **Etapas de carga (*stages*):**
+  1. **Calentamiento (`15s`, 8 VUs):** Tráfico base para estabilizar conexiones y verificar estado normal (3 Pods, ~15% CPU).
+  2. **Rampa de saturación (`40s`, sube a 24 VUs):** Tráfico intenso que supera el umbral del **40% de CPU** en los Pods, disparando la creación inmediata de 2 Pods nuevos en el HPA (`stabilizationWindowSeconds: 0`).
+  3. **Pico sostenido (`30s`, 28 VUs):** Carga máxima atendida en paralelo por los **5 Pods activos**.
+  4. **Enfriamiento y Scale-Down (`35s`, baja a 4 VUs):** El tráfico decae abruptamente. El HPA ingresa en su ventana de enfriamiento de 45 segundos y luego reduce de a 1 Pod cada 25 segundos para proteger el quórum de Raft.
+* **Mezcla de tráfico simulado:**
+  * **20% Escrituras / Consenso:** Publicación de vuelos nuevos (`POST /vuelos`) y reservas atómicas inmediatas (`POST /reservas`), ejercitando rondas de consenso Raft y commits en log distribuido.
+  * **45% Lecturas de Catálogo:** Consultas concurrentes a `GET /vuelos` (lectura combinada de memoria activa + ETS histórico).
+  * **35% Telemetría y Salud:** Sondeos a `GET /health` evaluando métricas internas de la BEAM.
+* **Checks y Comportamiento bajo Límite de CPU:**
+  * `compra atendida (200, 409 o 410)`: Se consideran exitosas las compras confirmadas (`200`), los rechazos por cupo agotado (`409`) y los vuelos vencidos (`410`).
+  * Durante el breve instante en que la rampa satura el límite estricto de CPU (`300m`) antes de que los Pods 4 y 5 completen su `ReadinessProbe`, el kernel Linux aplica *CFS throttling*. Las peticiones encoladas pueden experimentar latencias más altas (`p95`), y compras con timeouts de líder responden ordenadamente `503 Service Unavailable` con indicación de reintento idempotente, sin provocar sobreventas ni corrupción de estado.
+
+#### Modo 2: Ráfaga de Rate Limiting en NGINX Ingress
+
+```bash
 MODO=ratelimit k6 run scripts/k6_hpa.js
 ```
+
+* Genera una ráfaga a tasa constante de **250 peticiones/segundo** durante 15 segundos dirigida a `http://localhost:8080/health`.
+* Valida que el Ingress aplique la regla de capa 7 (`limit-rps: 150`, ráfaga `5x`), dejando pasar las peticiones permitidas (`200 OK`) y bloqueando el exceso con código `429 Too Many Requests`.
+* Métrica de umbral: `peticiones_bloqueadas_429: ['count>100']`.
 
