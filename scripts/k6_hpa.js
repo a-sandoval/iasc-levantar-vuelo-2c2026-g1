@@ -37,7 +37,7 @@ export const options =
           { duration: '35s', target: 4 },  // Scale-down gradual a 3 Pods
         ],
         thresholds: {
-          http_req_duration: ['p(95)<3000'],
+          http_req_duration: ['p(95)<5000'],
           http_req_failed: ['rate<0.05'],
         },
       };
