@@ -123,13 +123,13 @@ IP_2=$(kubectl get pod -n "$NS" "$POD_2" -o jsonpath='{.status.podIP}')
 IP_3=$(kubectl get pod -n "$NS" "$POD_3" -o jsonpath='{.status.podIP}')
 
 echo "Aislando $POD_3 (IP $IP_3) de $POD_1 y $POD_2 mediante desconexión Erlang..."
-kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
+MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
   Node.disconnect(:\"levantar_vuelo@$IP_1\")
   Node.disconnect(:\"levantar_vuelo@$IP_2\")
 " > /dev/null
 
 echo "Creando alerta para $USR_PART en $POD_1 y agotando vuelo $VUELO_PARTICION en la mayoría (2/3)..."
-kubectl exec -n "$NS" "$POD_1" -- /app/bin/levantar_vuelo rpc "
+MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$POD_1" -- /app/bin/levantar_vuelo rpc "
   {:ok, _} = LevantarVuelo.Vuelo.crear_alerta(\"$USR_PART\", \"COR\", \"BRC\", \"2026-12-01\", \"2026-12-10\")
 " > /dev/null
 
@@ -137,13 +137,13 @@ curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
   -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_k8s\", \"tipo_asiento\": \"ventana\"}" > /dev/null
 
 echo "Reconectando $POD_3 (el evento :nodeup dispara automáticamente el handshake Anti-Entropy)..."
-kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
+MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
   Node.connect(:\"levantar_vuelo@$IP_1\")
   Node.connect(:\"levantar_vuelo@$IP_2\")
 " > /dev/null
 
 sleep 1.5
-ALERTA_POD3=$(kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
+ALERTA_POD3=$(MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
   IO.puts(inspect(LevantarVuelo.Vuelo.listar_alertas(\"$USR_PART\")))
 " 2>/dev/null | tr -d '\r')
 
@@ -231,7 +231,7 @@ echo -e "\n=== 4. Muerte Real del Pod Líder Raft (kubectl delete pod) + Auto-He
 
 replicas_de() {
   local pod="$1"
-  kubectl exec -n "$NS" "$pod" -- /app/bin/levantar_vuelo rpc "
+  MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$pod" -- /app/bin/levantar_vuelo rpc "
     for p <- :pg.get_members(:pg, {:vuelo, \"$VUELO_LIDER\"}) do
       s = :sys.get_state(p)
       IO.puts(\"#{node(p)} #{s.raft.role} recovering=#{s.raft.recovering} ventana=#{s.core.disponibles.ventana} compras=#{map_size(s.core.compras)}\")

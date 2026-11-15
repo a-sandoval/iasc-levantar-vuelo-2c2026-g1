@@ -11,8 +11,8 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
   describe "Join Semilattices (CvRDTs)" do
     test "Suscripciones (G-Set) es idempotente, conmutativo y asociativo" do
       usuario = "user_reconciler_gset_#{System.unique_integer([:positive])}"
-      alerta_a = {{"EZE", "MAD"}, usuario, "2026-11-01", "2026-11-15"}
-      alerta_b = {{"EZE", "JFK"}, usuario, "2026-12-01", "2026-12-31"}
+      alerta_a = {{"EZE", "MAD"}, usuario, fecha_futura(1), fecha_futura(15)}
+      alerta_b = {{"EZE", "JFK"}, usuario, fecha_futura(16), fecha_futura(30)}
 
       # Idempotencia: merge 1 vez vs merge 2 veces
       Suscripciones.merge_registros([alerta_a])
@@ -133,7 +133,7 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
 
     test "anti-entropy request responde con snapshot y fusiona el recibido" do
       usuario = "user_ae_#{System.unique_integer([:positive])}"
-      alerta = {{"COR", "BRC"}, usuario, "2026-11-20", "2026-11-25"}
+      alerta = {{"COR", "BRC"}, usuario, fecha_futura(5), fecha_futura(10)}
 
       snapshot_remoto = %{
         alertas: [alerta],
@@ -156,7 +156,7 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
 
     test "anti-entropy response fusiona el snapshot recibido" do
       usuario = "user_resp_#{System.unique_integer([:positive])}"
-      alerta = {{"ROS", "AEP"}, usuario, "2026-12-10", "2026-12-15"}
+      alerta = {{"ROS", "AEP"}, usuario, fecha_futura(25), fecha_futura(30)}
 
       snapshot_remoto = %{
         alertas: [alerta],
@@ -176,7 +176,7 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
 
     test "anti-looping: los deltas de replicacion recibidos aplican merge sin re-difundir" do
       usuario = "user_loop_#{System.unique_integer([:positive])}"
-      alerta = {{"MDZ", "SCL"}, usuario, "2026-11-05", "2026-11-10"}
+      alerta = {{"MDZ", "SCL"}, usuario, fecha_futura(5), fecha_futura(10)}
 
       # Simulamos llegada de un delta desde otro nodo
       send(Reconciler, {:replicar_delta, {:alerta, alerta}})
@@ -277,5 +277,9 @@ defmodule LevantarVuelo.Store.ReconcilerTest do
       # La alerta no debe ingresar a la tabla de suscripciones
       assert Suscripciones.listar_por_usuario(usuario) == []
     end
+  end
+
+  defp fecha_futura(dias) do
+    Date.utc_today() |> Date.add(dias) |> Date.to_iso8601()
   end
 end

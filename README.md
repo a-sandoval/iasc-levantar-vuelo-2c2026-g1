@@ -572,7 +572,19 @@ k6 run scripts/k6_hpa.js
 MODO=ratelimit k6 run scripts/k6_hpa.js
 ```
 
-### 8.5 Apagar y eliminar el clúster de Kubernetes
+### 8.5 Conceptos Clave de la Arquitectura en Kubernetes
+
+* **Servidor Web (Bandit vs NGINX):**
+  * La aplicación sigue corriendo sobre el servidor nativo **Bandit** (`lib/levantar_vuelo/web_supervisor.ex`) en el puerto `4000` de cada Pod.
+  * **NGINX Ingress Controller** se utiliza exclusivamente como puerta de entrada perimetral en `http://localhost:8080`, aplicando Rate Limiting L7 (`150 req/s`) y balanceando peticiones solo hacia los Pods que hayan superado `GET /health/ready`.
+* **Multi-Raft y Sharding (3 Réplicas fijas por vuelo):**
+  * Cada vuelo mantiene un grupo Raft estricto de **3 réplicas** (`cluster_size: 3`), independientemente de si el clúster escala a 5 o más Pods.
+  * El autoescalado distribuye los vuelos entre los Pods disponibles (*sharding*), reduciendo la presión de CPU/memoria y manteniendo el quórum mínimo en 2/3 sin penalizaciones de latencia de red.
+* **Mecánica de Scale-Down y Protección de Quórum (~2 minutos):**
+  * Al terminar un pico de carga, el HPA no destruye los Pods de inmediato. Aplica una ventana de enfriamiento de **45 segundos** (`stabilizationWindowSeconds: 45`) y luego retira **1 solo Pod cada 25 segundos**.
+  * Este retraso total de ~2 minutos garantiza que la líder de cada vuelo disponga de tiempo suficiente para detectar la réplica ausente, reubicarla en otro Pod sobreviviente mediante [`nodo_destino_recreacion/2`](./lib/levantar_vuelo/vuelo.ex) y sincronizar su log antes de que se apague el siguiente Pod.
+
+### 8.6 Apagar y eliminar el clúster de Kubernetes
 
 ```bash
 ./k8s/down.sh
