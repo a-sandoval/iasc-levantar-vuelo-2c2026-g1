@@ -58,11 +58,11 @@ echo "$RESPUESTA" | jq .
 VUELO_CARRERA=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo "Lanzando compras concurrentes de 3 asientos desde Nodo 1, Nodo 2 y Nodo 3..."
-curl -s -X POST "$N1/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u1\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
+curl -s -X POST "$N1/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u1\", \"idempotency_key\": \"k-u1-$$-L61\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
 PID1=$!
-curl -s -X POST "$N2/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u2\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
+curl -s -X POST "$N2/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u2\", \"idempotency_key\": \"k-u2-$$-L63\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
 PID2=$!
-curl -s -X POST "$N3/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u3\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
+curl -s -X POST "$N3/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u3\", \"idempotency_key\": \"k-u3-$$-L65\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
 PID3=$!
 
 wait $PID1 $PID2 $PID3
@@ -110,7 +110,7 @@ curl -s -X POST "$N1/alertas" -H "Content-Type: application/json" \
 
 # Comprar el único asiento desde nodo2 para cerrarlo (2 de 3 réplicas siguen siendo mayoría)
 curl -s -X POST "$N2/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_remoto\", \"tipo_asiento\": \"ventana\"}" > /dev/null
+  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_remoto\", \"idempotency_key\": \"k-comprador_remoto-$$-L113\", \"tipo_asiento\": \"ventana\"}" > /dev/null
 
 echo "Reiniciando contenedor nodo3..."
 docker start nodo3 > /dev/null
@@ -144,7 +144,7 @@ else
 fi
 
 HTTP_COMPRA=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$N3/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"intruso\", \"tipo_asiento\": \"ventana\"}")
+  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"intruso\", \"idempotency_key\": \"k-intruso-$$-L147\", \"tipo_asiento\": \"ventana\"}")
 
 if [ "$HTTP_COMPRA" = "410" ]; then
   echo "[OK] nodo3 rechaza con 410 Gone de inmediato compras sobre el vuelo recuperado."

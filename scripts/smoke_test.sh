@@ -33,7 +33,7 @@ curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
 
 echo -e "\n=== 6. Compra sobre vuelo agotado (espera 410 Gone desde histórico ETS) ==="
 curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"tarde_user\", \"tipo_asiento\": \"ventana\"}" | jq .
+  -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"tarde_user\", \"idempotency_key\": \"k-tarde_user-$$-L36\", \"tipo_asiento\": \"ventana\"}" | jq .
 
 echo -e "\n=== 7. Consulta GET Two-Step Fallback (espera origen_datos: historico_ets) ==="
 curl -s "$HOST/vuelos/$VUELO_ID" | jq .
@@ -65,7 +65,7 @@ rm -f "$SSE_LOG"
 
 echo -e "\n=== 10. Compra sobre vuelo vencido (espera 410 Gone con motivo expirado) ==="
 curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_EXP_ID\", \"usuario_id\": \"tarde_user\", \"tipo_asiento\": \"ventana\"}" | jq .
+  -d "{\"vuelo_id\": \"$VUELO_EXP_ID\", \"usuario_id\": \"tarde_user\", \"idempotency_key\": \"k-tarde_user-$$-L68\", \"tipo_asiento\": \"ventana\"}" | jq .
 
 echo -e "\n=== 11. Consulta del vuelo vencido (espera historico_ets con estado expirado) ==="
 curl -s "$HOST/vuelos/$VUELO_EXP_ID" | jq .
@@ -85,7 +85,7 @@ curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
 
 echo -e "\n=== 14. Pidiendo 1 ventana + 1 pasillo sin ventanas (espera 409 sin comprar nada, con disponibles) ==="
 curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_MULTI_ID\", \"usuario_id\": \"tarde_user\", \"asientos\": {\"ventana\": 1, \"pasillo\": 1}}" | jq .
+  -d "{\"vuelo_id\": \"$VUELO_MULTI_ID\", \"usuario_id\": \"tarde_user\", \"idempotency_key\": \"k-tarde_user-$$-L88\", \"asientos\": {\"ventana\": 1, \"pasillo\": 1}}" | jq .
 
 echo -e "\n=== 15. Consulta del vuelo (espera activo con 0 ventanas y 1 pasillo: el pedido rechazado no descontó) ==="
 curl -s "$HOST/vuelos/$VUELO_MULTI_ID" | jq .

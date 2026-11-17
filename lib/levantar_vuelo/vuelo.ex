@@ -222,43 +222,47 @@ defmodule LevantarVuelo.Vuelo do
 
   La compra se le pide a cualquier réplica del vuelo; si es seguidora, se sigue la redirección
   hasta la líder. Mientras hay una elección en curso se reintenta con espera creciente, siempre
-  con la misma clave de idempotencia (si el cliente no mandó una, se usa el `compra_id`). Si el
-  vuelo ya cerró, se resuelve contra el histórico.
+  con la misma clave de idempotencia. Si el vuelo ya cerró, se resuelve contra el histórico.
+
+  La `idempotency_key` es obligatoria y la elige el cliente: es lo que permite reintentar la
+  misma compra (tras un timeout o un `503`) sin comprar dos veces. El sistema no inventa una:
+  un contador local como `System.unique_integer/1` se repite entre nodos y tras un reinicio, y
+  dos compras distintas del mismo vuelo podían terminar con la misma clave (la segunda se
+  rechazaba como conflicto o se tomaba por un reintento de la primera). Sin clave, retorna
+  `{:error, :idempotency_key_requerida}`.
   """
-  def comprar(vuelo_id, usuario_id, tipo_asiento \\ nil, idempotency_key \\ nil) do
-    if texto?(vuelo_id) and texto?(usuario_id) and
-         (is_nil(idempotency_key) or texto?(idempotency_key)) do
-      metadata = %{
-        compra_id: idempotency_key || "compra_#{vuelo_id}_#{System.unique_integer([:positive])}",
-        timestamp: System.system_time(:millisecond)
-      }
+  def comprar(vuelo_id, usuario_id, tipo_asiento, idempotency_key) do
+    cond do
+      not (texto?(vuelo_id) and texto?(usuario_id)) -> {:error, :parametros_invalidos}
+      not texto?(idempotency_key) -> {:error, :idempotency_key_requerida}
+      true -> comprar_con_clave(vuelo_id, usuario_id, tipo_asiento, idempotency_key)
+    end
+  end
 
-      pedido = %{
-        vuelo_id: vuelo_id,
-        usuario_id: usuario_id,
-        seleccion: tipo_asiento,
-        clave: idempotency_key || metadata.compra_id,
-        metadata: metadata
-      }
+  defp comprar_con_clave(vuelo_id, usuario_id, tipo_asiento, idempotency_key) do
+    pedido = %{
+      vuelo_id: vuelo_id,
+      usuario_id: usuario_id,
+      seleccion: tipo_asiento,
+      clave: idempotency_key,
+      metadata: %{compra_id: idempotency_key, timestamp: System.system_time(:millisecond)}
+    }
 
-      resultado =
-        case donde_esta(vuelo_id) do
-          {:ok, pid} -> pedir_compra(pid, pedido, @reintentos_compra)
-          :error -> {:error, :no_activo}
-        end
-
-      case resultado do
-        {:error, :no_activo} ->
-          fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, :no_activo)
-
-        {:error, :sin_replicas} ->
-          fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, :no_disponible)
-
-        otro ->
-          otro
+    resultado =
+      case donde_esta(vuelo_id) do
+        {:ok, pid} -> pedir_compra(pid, pedido, @reintentos_compra)
+        :error -> {:error, :no_activo}
       end
-    else
-      {:error, :parametros_invalidos}
+
+    case resultado do
+      {:error, :no_activo} ->
+        fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, :no_activo)
+
+      {:error, :sin_replicas} ->
+        fallback_historico(vuelo_id, usuario_id, tipo_asiento, idempotency_key, :no_disponible)
+
+      otro ->
+        otro
     end
   end
 
@@ -455,21 +459,20 @@ defmodule LevantarVuelo.Vuelo do
 
   Si la réplica finalizó ordenadamente o ya no existe, retorna `{:error, :no_activo}`.
   Si no hay líder disponible después de los reintentos, retorna `{:error, :no_disponible}`.
+  La `idempotency_key` es obligatoria, igual que en `comprar/4`.
   """
-  def reservar(vuelo, usuario_id, tipo_asiento \\ nil, idempotency_key \\ nil, metadata \\ %{}) do
+  def reservar(vuelo, usuario_id, tipo_asiento, idempotency_key, metadata \\ %{})
+      when is_binary(idempotency_key) and idempotency_key != "" do
     metadata =
       metadata
-      |> Map.put_new(
-        :compra_id,
-        idempotency_key || "compra_#{System.unique_integer([:positive])}"
-      )
+      |> Map.put_new(:compra_id, idempotency_key)
       |> Map.put_new(:timestamp, System.system_time(:millisecond))
 
     pedido = %{
       vuelo_id: nil,
       usuario_id: usuario_id,
       seleccion: tipo_asiento,
-      clave: idempotency_key || metadata.compra_id,
+      clave: idempotency_key,
       metadata: metadata
     }
 

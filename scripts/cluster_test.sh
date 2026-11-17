@@ -141,7 +141,7 @@ fi
 
 echo -e "\n--> Intentando comprar en Nodo 1 sobre vuelo cerrado (espera 410 Gone):"
 HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$NODE1/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"tarde\", \"tipo_asiento\": \"ventana\"}")
+  -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"tarde\", \"idempotency_key\": \"k-tarde-$$-L144\", \"tipo_asiento\": \"ventana\"}")
 echo "HTTP Status recibido en Nodo 1: $HTTP_CODE"
 
 if [ "$HTTP_CODE" = "410" ]; then

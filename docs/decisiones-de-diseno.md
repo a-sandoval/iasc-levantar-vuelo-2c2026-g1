@@ -89,7 +89,7 @@ Antes de terminar, la líder manda un último mensaje con lo confirmado para que
 
 ## 7. Reintentos seguros con clave de idempotencia
 
-**Decisión.** La compra acepta una `idempotency_key` opcional. Si llega una compra con una clave ya procesada en ese vuelo, se devuelve la compra original sin descontar otro asiento.
+**Decisión.** Toda compra lleva una `idempotency_key` elegida por el cliente; sin ella, `POST /reservas` responde `400 idempotency_key_requerida`. Si llega una compra con una clave ya procesada en ese vuelo, se devuelve la compra original sin descontar otro asiento.
 
 **Motivo.** Ante un corte de red, el cliente no sabe si su compra entró. Con la clave puede reintentar sin riesgo de comprar dos veces.
 
@@ -97,7 +97,8 @@ Antes de terminar, la líder manda un último mensaje con lo confirmado para que
 
 - Un reintento es la misma clave, del mismo usuario, para el mismo tipo de asiento. Si la clave ya fue usada por otro usuario o para otro tipo, se rechaza con conflicto (409) en lugar de devolver una compra ajena.
 - Las claves viajan en el estado del vuelo y quedan en el histórico al cerrar, así que el reintento de una compra confirmada sigue devolviendo la compra original aunque el vuelo ya se haya agotado o vencido.
-- Con réplicas (decisión 16), el servidor también reintenta por su cuenta: si la líder cae mientras un pedido espera, le pide la compra a la nueva líder. Para que ese reintento interno no compre dos veces, usa siempre una clave: la del cliente o, si no mandó ninguna, el identificador de la compra generado al recibir el pedido. Un reintento del cliente sin clave, en cambio, es una compra nueva.
+- Con réplicas (decisión 16), el servidor también reintenta por su cuenta: si la líder cae mientras un pedido espera, le pide la compra a la nueva líder con la misma clave del cliente, así que ese reintento interno tampoco compra dos veces.
+- La clave es obligatoria porque el servidor no puede inventar una segura. Antes, sin clave del cliente, generaba `compra_<vuelo>_<n>` con `System.unique_integer/1`, un contador local de cada nodo que se repite entre Pods y vuelve a empezar al reiniciar uno. Dos compras distintas del mismo vuelo recibidas en Pods diferentes podían terminar con la misma clave: la segunda se rechazaba con `409 idempotency_key_en_conflicto` (otro usuario) o se tomaba por un reintento de la primera (mismo usuario y tipo), y no compraba. Además, esa clave no protegía los reintentos del cliente, que es para lo que existe la idempotencia.
 
 **Publicación.** La publicación también se puede reintentar sin dejar dos vuelos a la venta, pero sin clave aparte: la clave es el vuelo mismo.
 

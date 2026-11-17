@@ -84,11 +84,11 @@ echo "$RESPUESTA" | jq .
 VUELO_CARRERA=$(echo "$RESPUESTA" | jq -r .vuelo.id)
 
 echo "Lanzando 3 compras concurrentes de 3 asientos a través del Ingress..."
-curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u1\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u1\", \"idempotency_key\": \"k-u1-$$-L87\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
 PID1=$!
-curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u2\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u2\", \"idempotency_key\": \"k-u2-$$-L89\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
 PID2=$!
-curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u3\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
+curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" -d "{\"vuelo_id\": \"$VUELO_CARRERA\", \"usuario_id\": \"u3\", \"idempotency_key\": \"k-u3-$$-L91\", \"asientos\": {\"ventana\": 3}}" > /dev/null &
 PID3=$!
 
 wait $PID1 $PID2 $PID3
@@ -134,7 +134,7 @@ MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$POD_1" -- /app/bin/levantar_vuelo rpc
 " > /dev/null
 
 curl -s -X POST "$HOST/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_k8s\", \"tipo_asiento\": \"ventana\"}" > /dev/null
+  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"comprador_k8s\", \"idempotency_key\": \"k-comprador_k8s-$$-L137\", \"tipo_asiento\": \"ventana\"}" > /dev/null
 
 echo "Reconectando $POD_3 (el evento :nodeup dispara automáticamente el handshake Anti-Entropy)..."
 MSYS_NO_PATHCONV=1 kubectl exec -n "$NS" "$POD_3" -- /app/bin/levantar_vuelo rpc "
@@ -163,7 +163,7 @@ else
 fi
 
 HTTP_COMPRA=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$HOST/reservas" -H "Content-Type: application/json" \
-  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"intruso\", \"tipo_asiento\": \"ventana\"}")
+  -d "{\"vuelo_id\": \"$VUELO_PARTICION\", \"usuario_id\": \"intruso\", \"idempotency_key\": \"k-intruso-$$-L166\", \"tipo_asiento\": \"ventana\"}")
 
 if [ "$HTTP_COMPRA" = "410" ]; then
   echo "[OK] El clúster rechaza con 410 Gone de inmediato compras sobre el vuelo cerrado."

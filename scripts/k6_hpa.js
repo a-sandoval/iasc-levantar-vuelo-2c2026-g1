@@ -119,6 +119,7 @@ export default function (data) {
       vuelo_id: vueloId,
       usuario_id: `user_k6_${vuId}_${iter}`,
       tipo_asiento: TIPOS[Math.floor(Math.random() * TIPOS.length)],
+      idempotency_key: `k6-${vuId}-${iter}`,
     });
     const res = http.post(`${BASE_URL}/reservas`, compraBody, { headers, tags: { op: 'reserva' } });
     check(res, {

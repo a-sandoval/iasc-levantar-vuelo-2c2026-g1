@@ -243,23 +243,23 @@ verificar "el reintento no descontó otro asiento (cupo ventana/pasillo/entre)" 
 comprar "$VUELO" intruso "\"tipo_asiento\": \"pasillo\", \"idempotency_key\": \"k-carlos-$S\""
 verificar "otro usuario no puede usar la key de carlos" "409 idempotency_key_en_conflicto" "$CODIGO $(texto error)"
 
-comprar "$VUELO" lucas "\"tipo_asiento\": \"business\""
+comprar "$VUELO" lucas "\"tipo_asiento\": \"business\", \"idempotency_key\": \"k-lucas-$S-L246\""
 verificar "un tipo de asiento inexistente se rechaza" "400 tipo_asiento_invalido" "$CODIGO $(texto error)"
 
-comprar "$VUELO" lucas "\"asientos\": {\"ventana\": 0}"
+comprar "$VUELO" lucas "\"asientos\": {\"ventana\": 0}, \"idempotency_key\": \"k-lucas-$S-L249\""
 verificar "un pedido sin asientos se rechaza" "400 asientos_invalidos" "$CODIGO $(texto error)"
 
-comprar "$VUELO" familia "\"asientos\": {\"ventana\": 2, \"pasillo\": 1}"
+comprar "$VUELO" familia "\"asientos\": {\"ventana\": 2, \"pasillo\": 1}, \"idempotency_key\": \"k-familia-$S-L252\""
 verificar "pedir 2 ventanas + 1 pasillo con una sola ventana se rechaza" "409 sin_cupo_del_tipo" "$CODIGO $(texto error)"
 verificar "el rechazo informa el cupo disponible" "1/2/1" "$(cupo ventana)/$(cupo pasillo)/$(cupo entre_asientos)"
 verificar "el pedido rechazado no compró nada, ni el pasillo que sí había" "1/2/1" "$(cupo_vuelo "$VUELO")"
 
-comprar "$VUELO" familia "\"asientos\": [{\"tipo_asiento\": \"ventana\", \"cantidad\": 1}, {\"tipo_asiento\": null, \"cantidad\": 2}]"
+comprar "$VUELO" familia "\"asientos\": [{\"tipo_asiento\": \"ventana\", \"cantidad\": 1}, {\"tipo_asiento\": null, \"cantidad\": 2}], \"idempotency_key\": \"k-familia-$S-L257\""
 verificar "la familia compra 1 ventana + 2 asientos sin preferencia" 200 "$CODIGO"
 verificar "le tocaron 1 ventana, 1 entre_asientos y 1 pasillo" "1/1/1" "$(asignados ventana)/$(asignados entre_asientos)/$(asignados pasillo)"
 verificar "queda un solo asiento, de pasillo" "0/1/0" "$(cupo_vuelo "$VUELO")"
 
-comprar "$VUELO" tardio "\"tipo_asiento\": \"ventana\""
+comprar "$VUELO" tardio "\"tipo_asiento\": \"ventana\", \"idempotency_key\": \"k-tardio-$S-L262\""
 verificar "pedir una ventana cuando ya no quedan se rechaza" "409 sin_cupo_del_tipo" "$CODIGO $(texto error)"
 
 comprar "$VUELO" indeciso "\"tipo_asiento\": null, \"idempotency_key\": \"k-indeciso-$S\""
@@ -271,7 +271,7 @@ echo "=== 4. Vuelo agotado ==="
 pedir GET "/vuelos/$VUELO"
 verificar "el vuelo cerró y se consulta desde el histórico" "200 historico_ets agotado" "$CODIGO $(texto origen_datos) $(texto estado)"
 
-comprar "$VUELO" tardio "\"tipo_asiento\": null"
+comprar "$VUELO" tardio "\"tipo_asiento\": null, \"idempotency_key\": \"k-tardio-$S-L274\""
 verificar "comprar en un vuelo agotado se rechaza" "410 vuelo_finalizado agotado" "$CODIGO $(texto error) $(texto motivo)"
 
 comprar "$VUELO" carlos "\"tipo_asiento\": \"ventana\", \"idempotency_key\": \"k-carlos-$S\""
@@ -280,7 +280,7 @@ verificar "el reintento de carlos sigue devolviendo su compra con el vuelo cerra
 pedir GET "/vuelos/vuelo-que-no-existe-$S"
 verificar "consultar un vuelo inexistente responde 404" 404 "$CODIGO"
 
-comprar "vuelo-que-no-existe-$S" tardio "\"tipo_asiento\": null"
+comprar "vuelo-que-no-existe-$S" tardio "\"tipo_asiento\": null, \"idempotency_key\": \"k-tardio-$S-L283\""
 verificar "comprar en un vuelo inexistente responde 404" 404 "$CODIGO"
 
 # ------------------------------------------------------------------------------
@@ -290,7 +290,7 @@ pedir POST /vuelos "{\"aerolinea\": \"IA\", \"numero_vuelo\": \"$NUMERO_CORTO\",
 verificar "la aerolínea publica un vuelo con oferta corta" 201 "$CODIGO"
 VUELO_CORTO=$(texto id)
 
-comprar "$VUELO_CORTO" carlos "\"tipo_asiento\": \"ventana\""
+comprar "$VUELO_CORTO" carlos "\"tipo_asiento\": \"ventana\", \"idempotency_key\": \"k-carlos-$S-L293\""
 verificar "carlos compra una ventana antes del vencimiento" 200 "$CODIGO"
 
 echo "  ...    esperando a que venza la oferta"
@@ -302,7 +302,7 @@ pedir GET "/vuelos/$VUELO_CORTO"
 verificar "el vuelo cerró por vencimiento" "historico_ets expirado" "$(texto origen_datos) $(texto estado)"
 verificar "quedó sin vender la ventana que nadie compró" "1/0/0" "$(cupo ventana)/$(cupo pasillo)/$(cupo entre_asientos)"
 
-comprar "$VUELO_CORTO" tardio "\"tipo_asiento\": \"ventana\""
+comprar "$VUELO_CORTO" tardio "\"tipo_asiento\": \"ventana\", \"idempotency_key\": \"k-tardio-$S-L305\""
 verificar "comprar en un vuelo vencido se rechaza" "410 vuelo_finalizado expirado" "$CODIGO $(texto error) $(texto motivo)"
 
 # ------------------------------------------------------------------------------
