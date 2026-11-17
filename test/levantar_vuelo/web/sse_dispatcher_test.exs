@@ -39,7 +39,7 @@ defmodule LevantarVuelo.Web.SseDispatcherTest do
       })
 
     # Comprar el único asiento cierra el vuelo
-    {:ok, _} = Vuelo.comprar(vuelo_id, "comprador", "ventana")
+    {:ok, _} = Vuelo.comprar(vuelo_id, "comprador", "ventana", "k-comprador")
 
     notificaciones =
       esperar(fn ->

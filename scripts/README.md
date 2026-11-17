@@ -435,18 +435,19 @@ Script de pruebas de volumen, estrés y validación perimetral con dos modos de 
 k6 run scripts/k6_hpa.js
 ```
 
+* **Grupo fijo de vuelos (`POOL`, 20 por defecto):** `setup()` publica los vuelos una sola vez antes de la carga (con números propios de cada corrida y 10 minutos de oferta) y todo el tráfico opera sobre ellos. Así la carga sale del tráfico HTTP y no de la cantidad de vuelos vivos: cada vuelo activo cuesta CPU aunque nadie lo use (latidos de Raft entre sus 3 réplicas), y la versión anterior, que publicaba un vuelo nuevo en cada escritura, terminaba midiendo cientos de vuelos acumulados (p95 de 8,3 s a 12,7 req/s).
 * **Etapas de carga (*stages*):**
-  1. **Calentamiento (`15s`, 8 VUs):** Tráfico base para estabilizar conexiones y verificar estado normal (3 Pods, ~15% CPU).
-  2. **Rampa de saturación (`40s`, sube a 24 VUs):** Tráfico intenso que supera el umbral del **40% de CPU** en los Pods, disparando la creación inmediata de 2 Pods nuevos en el HPA (`stabilizationWindowSeconds: 0`).
-  3. **Pico sostenido (`30s`, 28 VUs):** Carga máxima atendida en paralelo por los **5 Pods activos**.
-  4. **Enfriamiento y Scale-Down (`35s`, baja a 4 VUs):** El tráfico decae abruptamente. El HPA ingresa en su ventana de enfriamiento de 45 segundos y luego reduce de a 1 Pod cada 25 segundos para proteger el quórum de Raft.
+  1. **Calentamiento (`15s`, 8 VUs).**
+  2. **Rampa (`40s`, sube a 24 VUs):** supera el umbral del **40% de CPU** y el HPA escala a 5 Pods (`stabilizationWindowSeconds: 0`).
+  3. **Pico sostenido (`30s`, 28 VUs).**
+  4. **Baja de carga (`35s`, baja a 4 VUs):** k6 termina antes de que el HPA vuelva a 3 Pods; la baja (45 s de estabilización y luego 1 Pod cada 25 s) se observa después con `kubectl get hpa -w`.
 * **Mezcla de tráfico simulado:**
-  * **20% Escrituras / Consenso:** Publicación de vuelos nuevos (`POST /vuelos`) y reservas atómicas inmediatas (`POST /reservas`), ejercitando rondas de consenso Raft y commits en log distribuido.
-  * **45% Lecturas de Catálogo:** Consultas concurrentes a `GET /vuelos` (lectura combinada de memoria activa + ETS histórico).
-  * **35% Telemetría y Salud:** Sondeos a `GET /health` evaluando métricas internas de la BEAM.
-* **Checks y Comportamiento bajo Límite de CPU:**
-  * `compra atendida (200, 409 o 410)`: Se consideran exitosas las compras confirmadas (`200`), los rechazos por cupo agotado (`409`) y los vuelos vencidos (`410`).
-  * Durante el breve instante en que la rampa satura el límite estricto de CPU (`300m`) antes de que los Pods 4 y 5 completen su `ReadinessProbe`, el kernel Linux aplica *CFS throttling*. Las peticiones encoladas pueden experimentar latencias más altas (`p95`), y compras con timeouts de líder responden ordenadamente `503 Service Unavailable` con indicación de reintento idempotente, sin provocar sobreventas ni corrupción de estado.
+  * **20% Compras:** `POST /reservas` sobre un vuelo del grupo; cada compra es un commit de Raft en la mayoría.
+  * **45% Lecturas de Catálogo:** `GET /vuelos` (lectura combinada de memoria activa + ETS histórico).
+  * **35% Salud:** `GET /health`.
+* **Umbrales:** `p(95)<3000` global y por endpoint (`{op:catalogo}`, `{op:reserva}`, `{op:health}`), para ver en el resumen cuál domina la latencia, y `http_req_failed` < 5%.
+* **Checks:** `compra atendida (200, 409 o 410)` acepta las compras confirmadas (`200`), los rechazos por cupo (`409`) y los vuelos vencidos (`410`). Una compra que no encuentra líder responde `503` con indicación de reintento idempotente y cuenta como falla.
+* **Referencia medida** (kind en Docker Desktop, 16 CPUs, latido de Raft de 50 ms): p95 global ≈ 400 ms (`catalogo` ≈ 550 ms, `reserva` ≈ 65 ms, `health` ≈ 40 ms) a ~56 req/s, sin fallas.
 
 #### Modo 2: Ráfaga de Rate Limiting en NGINX Ingress
 

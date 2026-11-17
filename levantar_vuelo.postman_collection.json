@@ -303,7 +303,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}\",\n  \"usuario_id\": \"tarde_user\",\n  \"tipo_asiento\": \"pasillo\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_id}}\",\n  \"usuario_id\": \"tarde_user\",\n  \"tipo_asiento\": \"pasillo\",\n  \"idempotency_key\": \"k-tarde_user-8\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -472,7 +472,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_multi_id}}\",\n  \"usuario_id\": \"postman_tarde\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1\n  }\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_multi_id}}\",\n  \"usuario_id\": \"postman_tarde\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1\n  },\n  \"idempotency_key\": \"k-postman_tarde-13\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -638,7 +638,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"vuelo_id\": \"{{vuelo_mixto_id}}\",\n  \"usuario_id\": \"postman_user\",\n  \"tipo_asiento\": \"business\"\n}",
+          "raw": "{\n  \"vuelo_id\": \"{{vuelo_mixto_id}}\",\n  \"usuario_id\": \"postman_user\",\n  \"tipo_asiento\": \"business\",\n  \"idempotency_key\": \"k-postman_user-18\"\n}",
           "options": {
             "raw": {
               "language": "json"

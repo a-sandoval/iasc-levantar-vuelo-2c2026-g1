@@ -111,10 +111,12 @@ asientos=0
 rechazados=0
 motivo="El vuelo cerró"
 
+intento=0
 while true; do
+  intento=$((intento + 1))
   respuesta=$(curl -s -w "\n%{http_code}" -X POST "$HOST/reservas" \
     -H "Content-Type: application/json" \
-    -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"$NOMBRE\", \"asientos\": $(pedido_json)}")
+    -d "{\"vuelo_id\": \"$VUELO_ID\", \"usuario_id\": \"$NOMBRE\", \"asientos\": $(pedido_json), \"idempotency_key\": \"k-$NOMBRE-$$-$intento\"}")
 
   codigo="${respuesta##*$'\n'}"
   cuerpo="${respuesta%$'\n'*}"

@@ -340,7 +340,7 @@ defmodule LevantarVuelo.VueloTest do
 
       # Pide más ventanas de las que hay: no se lleva tampoco el pasillo
       assert {:error, :sin_cupo_del_tipo} =
-               Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 3, "pasillo" => 1})
+               Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 3, "pasillo" => 1}, "k-sin-cupo")
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 2, pasillo: 2, entre_asientos: 0}
@@ -356,8 +356,11 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 0, pasillo: 1, entre_asientos: 0}
 
-      assert {:error, :asientos_invalidos} = Vuelo.comprar(vuelo_id, "ana", %{"pasillo" => 0})
-      assert {:error, :tipo_asiento_invalido} = Vuelo.comprar(vuelo_id, "ana", %{"business" => 1})
+      assert {:error, :asientos_invalidos} =
+               Vuelo.comprar(vuelo_id, "ana", %{"pasillo" => 0}, "k-cero")
+
+      assert {:error, :tipo_asiento_invalido} =
+               Vuelo.comprar(vuelo_id, "ana", %{"business" => 1}, "k-business")
     end
 
     test "concurrencia: compras de varios asientos nunca venden de más ni parcialmente" do
@@ -370,7 +373,9 @@ defmodule LevantarVuelo.VueloTest do
       resultados =
         1..10
         |> Task.async_stream(
-          fn n -> Vuelo.comprar(vuelo_id, "usuario_#{n}", %{"ventana" => 2, "pasillo" => 2}) end,
+          fn n ->
+            Vuelo.comprar(vuelo_id, "usuario_#{n}", %{"ventana" => 2, "pasillo" => 2}, "k-#{n}")
+          end,
           max_concurrency: 10
         )
         |> Enum.map(fn {:ok, res} -> res end)
@@ -390,19 +395,20 @@ defmodule LevantarVuelo.VueloTest do
         Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1, "pasillo" => 1}))
 
       # B compra la ventana
-      assert {:ok, compra_b} = Vuelo.comprar(vuelo_id, "B", "ventana")
+      assert {:ok, compra_b} = Vuelo.comprar(vuelo_id, "B", "ventana", "k-B")
       assert compra_b.asientos == %{ventana: 1}
 
       # A llega tarde por la ventana: se le rechaza y puede elegir otro asiento
-      assert {:error, :sin_cupo_del_tipo} = Vuelo.comprar(vuelo_id, "A", "ventana")
+      assert {:error, :sin_cupo_del_tipo} = Vuelo.comprar(vuelo_id, "A", "ventana", "k-A-1")
 
       # C no tiene preferencia: se lleva el asiento que queda y el vuelo cierra
-      assert {:ok, compra_c} = Vuelo.comprar(vuelo_id, "C", nil)
+      assert {:ok, compra_c} = Vuelo.comprar(vuelo_id, "C", nil, "k-C")
       assert compra_c.asientos == %{pasillo: 1}
       assert_receive {:evento_cluster, {:vuelo_agotado, %{id: ^vuelo_id}}}, 1000
 
       # A ya no puede comprar: el vuelo quedó cerrado
-      assert {:error, :vuelo_finalizado, :agotado} = Vuelo.comprar(vuelo_id, "A", "pasillo")
+      assert {:error, :vuelo_finalizado, :agotado} =
+               Vuelo.comprar(vuelo_id, "A", "pasillo", "k-A-2")
     end
 
     test "publicar/1 exige un tipo concreto para cada asiento del vuelo" do
@@ -418,11 +424,17 @@ defmodule LevantarVuelo.VueloTest do
       {:ok, pid} = Vuelo.donde_esta(vuelo_id)
       {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
 
-      assert {:error, :parametros_invalidos} = Vuelo.comprar(vuelo_id, %{"a" => 1}, "ventana")
-      assert {:error, :parametros_invalidos} = Vuelo.comprar(vuelo_id, "", "ventana")
-      assert {:error, :parametros_invalidos} = Vuelo.comprar(%{"x" => 1}, "ana", "ventana")
-      assert {:error, :parametros_invalidos} = Vuelo.comprar(vuelo_id, "ana", "ventana", 123)
-      assert {:error, :tipo_asiento_invalido} = Vuelo.comprar(vuelo_id, "ana", "business")
+      assert {:error, :parametros_invalidos} =
+               Vuelo.comprar(vuelo_id, %{"a" => 1}, "ventana", "k")
+
+      assert {:error, :parametros_invalidos} = Vuelo.comprar(vuelo_id, "", "ventana", "k")
+      assert {:error, :parametros_invalidos} = Vuelo.comprar(%{"x" => 1}, "ana", "ventana", "k")
+      assert {:error, :idempotency_key_requerida} = Vuelo.comprar(vuelo_id, "ana", "ventana", 123)
+      assert {:error, :idempotency_key_requerida} = Vuelo.comprar(vuelo_id, "ana", "ventana", nil)
+      assert {:error, :idempotency_key_requerida} = Vuelo.comprar(vuelo_id, "ana", "ventana", "")
+
+      assert {:error, :tipo_asiento_invalido} =
+               Vuelo.comprar(vuelo_id, "ana", "business", "k-business")
 
       # El actor sigue siendo el mismo y conserva la venta
       assert {:ok, ^pid} = Vuelo.donde_esta(vuelo_id)
@@ -463,7 +475,8 @@ defmodule LevantarVuelo.VueloTest do
       assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
 
       # Sin réplicas ni histórico sí es un vuelo inexistente
-      assert {:error, :vuelo_no_encontrado} = Vuelo.comprar("#{vuelo_id}-otro", "ana", "ventana")
+      assert {:error, :vuelo_no_encontrado} =
+               Vuelo.comprar("#{vuelo_id}-otro", "ana", "ventana", "k1")
     end
 
     test "si el actor falla, se reinicia conservando ventas, cupo y vencimiento" do
@@ -706,7 +719,7 @@ defmodule LevantarVuelo.VueloTest do
       assert Vuelo.listar(%{aerolinea: "OTRA", numero_vuelo: numero}).vuelos_activos == []
 
       # Cerrado, se encuentra en el histórico
-      {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+      {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana", "k1")
       esperar(fn -> Vuelo.donde_esta(vuelo.id) == :error end)
       catalogo = Vuelo.listar(%{aerolinea: @aerolinea, numero_vuelo: numero})
       assert catalogo.vuelos_activos == []
@@ -854,7 +867,7 @@ defmodule LevantarVuelo.VueloTest do
     test "el reintento se reconoce aunque ya se hayan vendido asientos" do
       params = params_vuelo(numero_unico(), %{"ventana" => 2, "pasillo" => 1})
       {:ok, vuelo} = Vuelo.publicar(params)
-      {:ok, _compra} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+      {:ok, _compra} = Vuelo.comprar(vuelo.id, "ana", "ventana", "k1")
 
       assert {:ok, :ya_publicado, reintento} = Vuelo.publicar(params)
       assert reintento.disponibles.ventana == 1
@@ -877,7 +890,7 @@ defmodule LevantarVuelo.VueloTest do
       {:ok, vuelo} = Vuelo.publicar(params)
 
       # La compra del último asiento cierra el vuelo
-      {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+      {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana", "k1")
       esperar(fn -> Vuelo.donde_esta(vuelo.id) == :error end)
 
       assert {:ok, :ya_publicado, reintento} = Vuelo.publicar(params)
@@ -924,7 +937,7 @@ defmodule LevantarVuelo.VueloTest do
         assert {:ok, vuelo} = Vuelo.publicar(params_vuelo(numero, %{"ventana" => 2}))
         assert [pid] = replicas(vuelo.id)
         assert rol(pid) == :leader
-        assert {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana")
+        assert {:ok, _} = Vuelo.comprar(vuelo.id, "ana", "ventana", "k1")
       end)
     end
   end
@@ -1030,8 +1043,11 @@ defmodule LevantarVuelo.VueloTest do
       {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2}))
       largo_antes = length(:sys.get_state(lider(vuelo_id)).raft.log)
 
-      assert {:error, :asientos_invalidos} = Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 0})
-      assert {:error, :tipo_asiento_invalido} = Vuelo.comprar(vuelo_id, "ana", "business")
+      assert {:error, :asientos_invalidos} =
+               Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 0}, "k-cero")
+
+      assert {:error, :tipo_asiento_invalido} =
+               Vuelo.comprar(vuelo_id, "ana", "business", "k-business")
 
       assert length(:sys.get_state(lider(vuelo_id)).raft.log) == largo_antes
     end

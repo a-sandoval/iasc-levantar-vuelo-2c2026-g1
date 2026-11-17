@@ -89,7 +89,7 @@ Antes de terminar, la líder manda un último mensaje con lo confirmado para que
 
 ## 7. Reintentos seguros con clave de idempotencia
 
-**Decisión.** La compra acepta una `idempotency_key` opcional. Si llega una compra con una clave ya procesada en ese vuelo, se devuelve la compra original sin descontar otro asiento.
+**Decisión.** Toda compra lleva una `idempotency_key` elegida por el cliente; sin ella, `POST /reservas` responde `400 idempotency_key_requerida`. Si llega una compra con una clave ya procesada en ese vuelo, se devuelve la compra original sin descontar otro asiento.
 
 **Motivo.** Ante un corte de red, el cliente no sabe si su compra entró. Con la clave puede reintentar sin riesgo de comprar dos veces.
 
@@ -97,7 +97,8 @@ Antes de terminar, la líder manda un último mensaje con lo confirmado para que
 
 - Un reintento es la misma clave, del mismo usuario, para el mismo tipo de asiento. Si la clave ya fue usada por otro usuario o para otro tipo, se rechaza con conflicto (409) en lugar de devolver una compra ajena.
 - Las claves viajan en el estado del vuelo y quedan en el histórico al cerrar, así que el reintento de una compra confirmada sigue devolviendo la compra original aunque el vuelo ya se haya agotado o vencido.
-- Con réplicas (decisión 16), el servidor también reintenta por su cuenta: si la líder cae mientras un pedido espera, le pide la compra a la nueva líder. Para que ese reintento interno no compre dos veces, usa siempre una clave: la del cliente o, si no mandó ninguna, el identificador de la compra generado al recibir el pedido. Un reintento del cliente sin clave, en cambio, es una compra nueva.
+- Con réplicas (decisión 16), el servidor también reintenta por su cuenta: si la líder cae mientras un pedido espera, le pide la compra a la nueva líder con la misma clave del cliente, así que ese reintento interno tampoco compra dos veces.
+- La clave es obligatoria porque el servidor no puede inventar una segura. Antes, sin clave del cliente, generaba `compra_<vuelo>_<n>` con `System.unique_integer/1`, un contador local de cada nodo que se repite entre Pods y vuelve a empezar al reiniciar uno. Dos compras distintas del mismo vuelo recibidas en Pods diferentes podían terminar con la misma clave: la segunda se rechazaba con `409 idempotency_key_en_conflicto` (otro usuario) o se tomaba por un reintento de la primera (mismo usuario y tipo), y no compraba. Además, esa clave no protegía los reintentos del cliente, que es para lo que existe la idempotencia.
 
 **Publicación.** La publicación también se puede reintentar sin dejar dos vuelos a la venta, pero sin clave aparte: la clave es el vuelo mismo.
 
@@ -226,7 +227,7 @@ Los vuelos activos no viajan por este almacén: su estado vive en las réplicas 
 5. **Réplica reiniciada.** El supervisor la reinicia con los mismos datos. Nace vacía y en `recovering`: no vota ni se postula hasta que la líder le manda todo el log y queda al día. Solo las réplicas recién creadas al publicar reciben `:arranque_inicial` y pueden votar desde el principio; una réplica reiniciada nunca lo recibe, porque ese aviso no viaja en sus datos.
 6. **Nodo que vuelve.** Si la réplica de un nodo conectado falta hace más de un segundo (el nodo se cayó y volvió vacío), la líder la vuelve a crear allí, en `recovering`.
 
-**Configuración.** `RAFT_CLUSTER_SIZE` (réplicas por vuelo: 3, o 1 si el nodo corre sin distribución), `RAFT_HEARTBEAT_MS` (50), `RAFT_ELECTION_MIN_MS` (150) y `RAFT_ELECTION_MAX_MS` (300). En los tests, las réplicas de un vuelo se crean todas en el mismo nodo para poder probar caídas.
+**Configuración.** `RAFT_CLUSTER_SIZE` (réplicas por vuelo: 3, o 1 si el nodo corre sin distribución), `RAFT_HEARTBEAT_MS` (50), `RAFT_ELECTION_MIN_MS` (150) y `RAFT_ELECTION_MAX_MS` (300). Kubernetes usa los mismos valores. Cada líder late aunque no haya compras, así que el costo crece con los vuelos vivos: con 150 vuelos y cero tráfico se midió ~1,1 CPU entre 5 Pods con latidos de 50 ms, contra ~0,5 CPU con 150 ms (y elección en 500–1000 ms). Se mantienen 50 ms: el failover de un líder tarda ~0,3 s en lugar de ~1 s, y el reintento interno de una compra (~620 ms en total) alcanza para cubrir una elección. En los tests, las réplicas de un vuelo se crean todas en el mismo nodo para poder probar caídas.
 
 **Consecuencias y límites.**
 
@@ -271,5 +272,5 @@ Defectos detectados en la revisión del código y ya resueltos, cada uno con su 
    - En contenedores Linux (`containerd`/`kind`), el límite `ulimit -n` por defecto ($10^9$ descriptores) hace que Erlang OTP 27 reserve 1.6 GB de RAM para su `port_table` al arrancar. Se fija `ERL_MAX_PORTS=65536` y `ERL_FLAGS="+S 2:2 +sbwt none +sbwtdcpu none +sbwtdio none"`, reduciendo la huella de memoria de cada Pod a ~58 MB y eliminando el *busy-wait* de los schedulers para que `metrics-server` mida el uso real de CPU.
    - El monitoreo en tiempo real se realiza 100% en memoria con `metrics-server` (`--metric-resolution=15s`), `k9s` y el endpoint `GET /health` (telemetría de memoria, procesos, schedulers y nodos conectados).
 8. **Estrategia de Pruebas Automáticas de Carga y Caos:**
-   - **Estrés y volumen con `k6` (`scripts/k6_hpa.js`):** Valida la elasticidad del clúster ante un ciclo completo de saturación ($3 \to 5 \to 3$ Pods) con tráfico heterogéneo (20% consenso Raft, 45% lecturas de catálogo, 35% telemetría), así como la efectividad del escudo perimetral de Rate Limiting.
+   - **Estrés y volumen con `k6` (`scripts/k6_hpa.js`):** Valida la elasticidad del clúster ante un ciclo completo de saturación ($3 \to 5 \to 3$ Pods) con tráfico heterogéneo sobre un grupo fijo de vuelos (20% compras con consenso Raft, 45% lecturas de catálogo, 35% telemetría), así como la efectividad del escudo perimetral de Rate Limiting.
    - **Ingeniería del caos con `kubectl` (`scripts/k8s_resiliencia.sh`):** Inyecta particiones de red, caídas abruptas de Pods (`kubectl delete pod --force`) y valida en caliente la reelección de líder, la tolerancia a fallos sin ventas perdidas y el auto-healing de Kubernetes y Raft.

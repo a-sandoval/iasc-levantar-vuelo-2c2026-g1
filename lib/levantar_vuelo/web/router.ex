@@ -258,8 +258,15 @@ defmodule LevantarVuelo.Web.Router do
       {:error, :parametros_invalidos} ->
         json_response(conn, 400, %{
           error: "parametros_invalidos",
+          mensaje: "Se requiere vuelo_id, usuario_id e idempotency_key como texto"
+        })
+
+      {:error, :idempotency_key_requerida} ->
+        json_response(conn, 400, %{
+          error: "idempotency_key_requerida",
           mensaje:
-            "Se requiere vuelo_id y usuario_id como texto (idempotency_key es opcional, también texto)"
+            "Se requiere idempotency_key (texto elegido por el cliente, único por compra). " <>
+              "Reenviar la misma clave al reintentar garantiza no comprar dos veces"
         })
     end
   end
