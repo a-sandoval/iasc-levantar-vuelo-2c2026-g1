@@ -58,6 +58,7 @@ verificar_requisitos
 preparar_ingress
 esperar_cluster
 echo "⚠️  Esta prueba puede dejar Pods reiniciados y un vuelo trabado."
+INICIO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 correr_flash_sale
 codigo=$?
 
@@ -65,13 +66,19 @@ VUELO=$(grep -o 'vuelo VUE-[0-9a-f]*' "$SALIDA/k6.log" | head -1 | cut -d' ' -f2
 CONFIRMADAS=$(jq -r '.metrics.compras_confirmadas.count // 0' "$SALIDA/resumen.json" 2>/dev/null)
 rm -rf "$SALIDA"
 
+# Kubernetes tarda unos segundos en registrar un contenedor muerto en el estado del Pod
+echo
+echo "Esperando a que Kubernetes registre los reinicios..."
+sleep 15
+
 echo
 echo "=== Diagnóstico del vuelo $VUELO"
 echo
-echo "Pods reiniciados por falta de memoria (OOMKilled):"
-OOM=$(kubectl get pods -n "$NS" -o json | jq -r '.items[] | .metadata.name as $pod
-  | .status.containerStatuses[]? | select(.lastState.terminated.reason == "OOMKilled")
-  | "  \($pod): \(.restartCount) reinicio(s)"')
+echo "Pods reiniciados por falta de memoria (OOMKilled) durante la prueba:"
+OOM=$(kubectl get pods -n "$NS" -o json | jq -r --arg inicio "$INICIO" '.items[] | .metadata.name as $pod
+  | .status.containerStatuses[]? | .lastState.terminated // empty
+  | select(.reason == "OOMKilled" and .finishedAt >= $inicio)
+  | "  \($pod): murió a las \(.finishedAt)"')
 echo "${OOM:-  ninguno}"
 
 echo
@@ -86,8 +93,13 @@ curl -s -m 10 "$BASE_URL/vuelos/$VUELO/reservas" 2>/dev/null |
   echo "  no responde"
 
 echo
-if [ $codigo -eq 0 ]; then
+if [ $codigo -eq 0 ] && [ -z "$OOM" ]; then
   echo "✅ El sistema soportó $COMPRADORES compradores: la falla no se reprodujo."
+elif [ $codigo -eq 0 ]; then
+  echo "⚠️  Las ventas fueron correctas, pero murieron Pods por falta de memoria."
+  echo "   Esta vez el vuelo alcanzó a agotarse antes: si un Pod muere en plena venta, el vuelo"
+  echo "   puede quedar trabado sin líder (caso 2 de docs/discusiones-pendientes.md)."
+  codigo=1
 elif ! echo "$REPLICAS" | grep -q ': leader'; then
   echo "❌ Se reprodujo la falla: el vuelo quedó sin líder después de $CONFIRMADAS compras confirmadas al cliente."
   echo "   Ninguna réplica puede ganar la elección: es el caso 2 de docs/discusiones-pendientes.md."
