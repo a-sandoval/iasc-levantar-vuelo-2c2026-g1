@@ -52,8 +52,6 @@ const reintentos_red = new Counter('reintentos_red');
 // Verificación final contra el estado del vuelo en el servidor
 const verificaciones_fallidas = new Counter('verificaciones_fallidas');
 
-// Latencia de cada pedido HTTP de compra (incluye los rechazados por el Ingress)
-const latencia_compra = new Trend('latencia_compra', true);
 // Cuánto esperó cada comprador, desde la ráfaga hasta su respuesta definitiva. Como todos
 // arrancan juntos, el máximo de espera_con_asiento es lo que tardó el vuelo en agotarse.
 const espera_con_asiento = new Trend('espera_con_asiento', true);
@@ -145,7 +143,6 @@ export default function (data) {
       }),
       { headers, tags: { op: 'compra' } }
     );
-    latencia_compra.add(res.timings.duration);
 
     const error = codigoError(res);
 

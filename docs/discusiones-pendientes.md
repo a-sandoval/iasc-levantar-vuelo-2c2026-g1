@@ -9,6 +9,7 @@ Temas abiertos después de implementar la Fase 3 (consenso Raft para los vuelos 
 | 3 | Consultas que pueden estar atrasadas | Decidido: coherente con AP, se mantiene y se documenta |
 | 4 | Monitoreo y retiro ordenado de nodos | Siguiente iteración del TP |
 | 5 | Entrega de notificaciones SSE | Decidido: se deja como está y se documenta (la consigna lo deja a criterio del grupo) |
+| 6 | Pérdida de líder en cascada con muchos compradores | Pendiente |
 
 ## Criterio para decidir: qué prioriza cada dato según CAP
 
@@ -121,6 +122,82 @@ Revisado contra el código actual ([`sse_controller.ex`](../lib/levantar_vuelo/w
 
 - Dejarlo así y documentarlo.
 - Que la confirme el cliente: cada frame lleva `id:`, el servidor no marca leída al escribir, y el cliente confirma con `POST /notificaciones/:id/leida`. Mientras no confirme, la notificación se reenvía en cada reconexión (el cliente deduplica por `id`). Es lo que proponía [revision-plan-fase2.md](./revision-plan-fase2.md).
+
+## 6. Pérdida de líder en cascada con muchos compradores
+
+**Estado.** Pendiente. El problema se reproduce con `./scripts/flash_sale_sobrecarga.sh`: 3000 compradores contra un vuelo de 100 asientos (ver [`scripts/README.md`](../scripts/README.md#k6_flash_salejs-muchos-compradores-contra-un-solo-vuelo)).
+
+**Contexto.**
+
+- Cada réplica es un proceso `GenServer`. El proceso tiene un buzón (cola de mensajes) sin límite de tamaño.
+- El proceso procesa un mensaje por vez, en orden de llegada.
+- La líder envía un heartbeat a las seguidoras cada 50 ms.
+- Si una seguidora no recibe mensajes de la líder durante el timeout de elección (150–300 ms), la seguidora inicia una elección.
+- Cada Pod tiene un límite de memoria de 300 MiB. Si un Pod supera el límite, Kubernetes termina el Pod (`OOMKilled`).
+
+**Qué pasa hoy.**
+
+La líder programa cada heartbeat con un mensaje a sí misma (`Process.send_after/3` en `programar/3`, [`vuelo.ex`](../lib/levantar_vuelo/vuelo.ex)). Este mensaje entra al mismo buzón que los pedidos de compra. Por eso, el heartbeat espera detrás de todos los pedidos anteriores.
+
+```
+Sin carga:
+  buzón de la líder: [timer de heartbeat]
+  → la líder procesa el timer de inmediato → heartbeat cada 50 ms
+
+Con 3000 compradores:
+  buzón de la líder: [compra] [compra] ... ~2.000 compras ... [timer de heartbeat]
+  → la líder procesa ~2.000 compras antes del timer
+  → el heartbeat sale segundos más tarde
+  → el timeout de elección de las seguidoras vence → elección
+```
+
+Secuencia:
+
+1. Las seguidoras eligen una líder nueva. La líder anterior continúa activa, porque el mensaje con el término nuevo está al final de su buzón.
+2. Durante este intervalo, 2 réplicas actúan como líder. La líder anterior no confirma compras, porque no tiene mayoría.
+3. La líder anterior procesa el término nuevo y pasa a seguidora. Responde `503 vuelo_no_disponible` a todos los pedidos pendientes (efecto `:lost_leadership`).
+4. Todos los pedidos reintentan contra la líder nueva al mismo tiempo. El buzón de la líder nueva pasa de 0 a ~2.300 mensajes en 1 s.
+5. El heartbeat de la líder nueva también espera detrás de los pedidos. El timeout de elección vence otra vez.
+
+Valores medidos con un muestreador dentro de cada Pod:
+
+- En una corrida: ~80 elecciones en 20 s (término 1 → 85), 18 s sin compras confirmadas y 10.705 respuestas `503 vuelo_no_disponible`.
+- Los procesos de las líderes llegan a 55–146 MB. Sus buzones tienen 1.700–4.000 mensajes, de 17–70 KB en promedio. Un pedido de compra ocupa menos de 1 KB. Los mensajes grandes son AppendEntries: la líder reenvía todas las entradas sin confirmar (`build_append_entries/2`, [`raft.ex`](../lib/levantar_vuelo/raft.ex)).
+- Cada Pod tiene además 500–1000 pedidos HTTP en espera, con 30–100 MB.
+- Al cerrar el vuelo, cada pedido en espera copia desde ETS el vuelo cerrado completo en `fallback_historico` (85 KB). La memoria del Pod sube ~125 MB en 1 s.
+- La memoria no se libera entre corridas. ~1000 conexiones HTTP inactivas por Pod retienen ~120 KB cada una. Un Pod nuevo empieza en ~110 MB. Después de una corrida, empieza en 230–280 MB.
+
+Resultado. Depende del evento que ocurre primero:
+
+| Evento | Resultado |
+| :--- | :--- |
+| Una líder confirma todos los asientos | El vuelo cierra correctamente. El tiempo máximo de espera de un comprador es 28 s. |
+| Kubernetes termina 2 de los 3 Pods del vuelo | Queda 1 réplica. Una réplica sola no tiene mayoría y no puede elegir líder. El vuelo queda sin líder de forma permanente: no vende, no vence y no cierra. Si la réplica que queda está atrasada, el sistema pierde compras confirmadas. |
+
+En 7 corridas con 3000 compradores:
+
+- Kubernetes terminó Pods por memoria en 6 corridas.
+- El vuelo quedó sin líder en 3 corridas. En 2, la réplica recreada estaba en `recovering` (tema 2). En 1, la líder anterior y la líder nueva terminaron en el mismo segundo.
+- En 1 corrida, el sistema perdió como mínimo 30 compras confirmadas: 89 compras confirmadas al cliente y 59 pedidos en el log de la réplica que quedó.
+
+**Por qué importa.**
+
+- Es el escenario central del enunciado: muchos interesados compran al mismo tiempo los asientos de una oferta.
+- El enunciado pide restaurar un nodo caído sin perder información sobre las reservas. Con esta carga, el sistema pierde compras confirmadas.
+- El tema 2 considera "muy improbable" la falla de 2 réplicas casi al mismo tiempo. Esta estimación supone fallas independientes. Con esta carga, la misma causa termina los 2 Pods.
+- La consistencia se mantiene: el sistema no vende un asiento 2 veces.
+
+**Causa raíz.** El sistema no limita la cantidad de mensajes en el buzón de la líder. Si el heartbeat no sale a tiempo, las seguidoras consideran que la líder falló. La elección envía todos los pedidos pendientes a la líder nueva al mismo tiempo. Esta reacción aumenta la carga y no la reduce.
+
+**Opciones.**
+
+- Limitar los pedidos pendientes por vuelo y rechazar el exceso con una respuesta rápida. El límite puede estar en la líder o antes, en la fachada, con un contador por vuelo.
+- Enviar el heartbeat desde un proceso separado, para que no espere detrás de los pedidos.
+- Limitar la cantidad de entradas en cada AppendEntries.
+- En `fallback_historico`, buscar solo la clave de idempotencia y no copiar el vuelo cerrado completo.
+- Reducir la memoria que retienen las conexiones HTTP inactivas.
+- Aumentar los límites de memoria y CPU de los Pods. Esta opción mueve el límite, pero no cambia el comportamiento.
+- Revisar la decisión del tema 2 con estos datos.
 
 ## Resueltos o descartados
 
