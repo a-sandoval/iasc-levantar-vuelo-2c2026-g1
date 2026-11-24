@@ -99,14 +99,15 @@ export default function (data) {
   if (MODO === 'ratelimit') {
     // Pegar rápido a /health para probar la cuota del Ingress
     const res = http.get(`${BASE_URL}/health`);
-    if (res.status === 429 || res.status === 503) {
+    // Solo 429: un 503 no es el rate limit sino un Pod que no respondió, y tiene que fallar el check
+    if (res.status === 429) {
       peticiones_bloqueadas_429.add(1);
     } else if (res.status === 200) {
       peticiones_permitidas_200.add(1);
     }
 
     check(res, {
-      'status 200 o 429/503 (rate limited)': (r) => r.status === 200 || r.status === 429 || r.status === 503,
+      'status 200 o 429 (rate limited)': (r) => r.status === 200 || r.status === 429,
     });
     return;
   }

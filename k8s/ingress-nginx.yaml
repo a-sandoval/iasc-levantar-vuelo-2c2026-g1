@@ -320,7 +320,11 @@ subjects:
   namespace: ingress-nginx
 ---
 apiVersion: v1
-data: null
+data:
+  # Código con el que NGINX rechaza el exceso del rate limit (limit-rps en ingress.yaml).
+  # Por defecto es 503, que se confunde con el 503 de la aplicación (vuelo sin líder).
+  # Es una opción global del controlador: como anotación del Ingress no tiene efecto.
+  limit-req-status-code: "429"
 kind: ConfigMap
 metadata:
   labels:

@@ -4,10 +4,10 @@ metadata:
   name: levantar-vuelo-ingress
   namespace: levantar-vuelo
   annotations:
-    # Rate Limiting nativo de NGINX Ingress
+    # Rate Limiting nativo de NGINX Ingress. El exceso se rechaza con 429, configurado en el
+    # ConfigMap del controlador (limit-req-status-code en ingress-nginx.yaml)
     nginx.ingress.kubernetes.io/limit-rps: "150"
     nginx.ingress.kubernetes.io/limit-burst-multiplier: "5"
-    nginx.ingress.kubernetes.io/limit-req-status-code: "429"
     # Streaming SSE sin buffering para entrega en tiempo real
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
