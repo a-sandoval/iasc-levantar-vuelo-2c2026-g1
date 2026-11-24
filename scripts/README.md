@@ -10,6 +10,7 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 | [`cluster_resiliencia.sh`](./cluster_resiliencia.sh) | Concurrencia cruzada, caída real de un nodo Docker (`docker stop/start`), migración SSE y caída del nodo líder de un vuelo (Raft, Fase 3) | `curl`, `docker`, `jq` |
 | [`k8s_resiliencia.sh`](./k8s_resiliencia.sh) | Resiliencia, partición, migración SSE y muerte real del Pod líder (`kubectl delete pod`) con auto-healing sobre Kubernetes (Fase 4) | `curl`, `kubectl`, `jq` |
 | [`k6_hpa.js`](./k6_hpa.js) | Prueba de carga con `k6` para disparar el HPA (3 -> 5 -> 3 Pods) y verificar Rate Limiting (429) en el Ingress NGINX | `k6` |
+| [`k6_flash_sale.js`](./k6_flash_sale.js) | Flash sale con `k6`: 1000 compradores a la vez contra un vuelo de 100 asientos; verifica que no se venda de más y mide la espera | `k6` |
 | [`caida.sh`](./caida.sh) | Mata una réplica de un vuelo y verifica que el vuelo sigue sin perder ventas | `curl`, `elixir` |
 | [`ver_notificaciones.sh`](./ver_notificaciones.sh) | Muestra en vivo las notificaciones de un usuario | `curl` |
 | [`carrera.sh`](./carrera.sh) | Lanza una prueba de concurrencia completa con un solo comando | `curl` |
@@ -446,7 +447,8 @@ k6 run scripts/k6_hpa.js
   * **45% Lecturas de Catálogo:** `GET /vuelos` (lectura combinada de memoria activa + ETS histórico).
   * **35% Salud:** `GET /health`.
 * **Umbrales:** `p(95)<3000` global y por endpoint (`{op:catalogo}`, `{op:reserva}`, `{op:health}`), para ver en el resumen cuál domina la latencia, y `http_req_failed` < 5%.
-* **Checks:** `compra atendida (200, 409 o 410)` acepta las compras confirmadas (`200`), los rechazos por cupo (`409`) y los vuelos vencidos (`410`). Una compra que no encuentra líder responde `503` con indicación de reintento idempotente y cuenta como falla.
+* **Checks:** `compra atendida (200, 409 o 410)` acepta las compras confirmadas (`200`), los rechazos por cupo (`409`) y los vuelos vencidos (`410`).
+* **Criterio de falla:** `http_req_failed` usa el criterio por defecto de k6: cualquier respuesta `4xx` o `5xx` cuenta como falla, incluidos `409` y `410`. Es a propósito. Con 600 asientos por vuelo y 10 minutos de oferta, ningún vuelo se agota ni vence durante la prueba, así que un `409` o un `410` no debería aparecer y, si aparece, es una señal de alarma. Así se detectó el bug de las claves de idempotencia repetidas entre Pods: ~1,3% de `409 idempotency_key_en_conflicto`. Si se achica el grupo de vuelos o su cupo, hay que revisar este criterio. Una compra que no encuentra líder responde `503` y también cuenta como falla. [`k6_flash_sale.js`](#k6_flash_salejs-muchos-compradores-contra-un-solo-vuelo) usa el criterio contrario, porque prueba otra cosa.
 * **Referencia medida** (kind en Docker Desktop, 16 CPUs, latido de Raft de 50 ms): p95 global ≈ 400 ms (`catalogo` ≈ 550 ms, `reserva` ≈ 65 ms, `health` ≈ 40 ms) a ~56 req/s, sin fallas.
 
 #### Modo 2: Ráfaga de Rate Limiting en NGINX Ingress
@@ -459,3 +461,30 @@ MODO=ratelimit k6 run scripts/k6_hpa.js
 * Valida que el Ingress aplique la regla de capa 7 (`limit-rps: 150`, ráfaga `5x`), dejando pasar las peticiones permitidas (`200 OK`) y bloqueando el exceso con código `429 Too Many Requests`.
 * Métrica de umbral: `peticiones_bloqueadas_429: ['count>100']`.
 
+### `k6_flash_sale.js`: muchos compradores contra un solo vuelo
+
+```bash
+kubectl apply -f k8s/ingress-pruebas.yaml   # una vez: Ingress sin rate limit en pruebas.localhost
+k6 run scripts/k6_flash_sale.js
+COMPRADORES=2000 ASIENTOS=ventana:50,pasillo:50 k6 run scripts/k6_flash_sale.js
+kubectl delete -f k8s/ingress-pruebas.yaml  # al terminar
+```
+
+Reproduce el escenario del enunciado: miles de interesados compiten a la vez por los pocos asientos de una oferta. A diferencia de `k6_hpa.js`, que reparte el tráfico en 20 vuelos con cupo de sobra, acá toda la carga cae sobre la líder Raft de un único vuelo.
+
+* **Qué simula:** `setup()` publica un vuelo (por defecto 100 asientos: 40 ventana, 40 pasillo y 20 entre asientos) y lanza `COMPRADORES` VUs (por defecto 1000) que arrancan juntos. Cada uno pide un asiento de un tipo al azar o sin preferencia.
+  * Si su tipo se agotó (`409 sin_cupo_del_tipo`), pide cualquier asiento con una clave nueva, como en el enunciado.
+  * Ante `429`, `503` o error de red reintenta con la misma clave y espera creciente.
+* **Umbrales (corrección):**
+  * `compras_confirmadas` igual a la cantidad de asientos (o de compradores, si son menos).
+  * `respuestas_inesperadas == 0`: nada de `400`, `404` ni `409 idempotency_key_en_conflicto`.
+  * `compradores_sin_respuesta == 0`.
+  * `verificaciones_fallidas == 0`: al terminar, `teardown()` consulta `/vuelos/:id/reservas` y verifica que se vendieron exactamente los asientos publicados, que no quedan disponibles, que ningún comprador tiene dos compras y que el vuelo quedó agotado.
+* **Métricas:**
+  * `espera_con_asiento` y `espera_sin_asiento`: cuánto esperó cada comprador hasta su respuesta definitiva. Como todos arrancan juntos, el máximo de `espera_con_asiento` es lo que tardó el vuelo en agotarse.
+  * `reintentos_rate_limit` (`429` del Ingress), `reintentos_sin_lider` (`503 vuelo_no_disponible` de la aplicación) y `reintentos_red` (errores de red y `5xx` de NGINX).
+* **Criterio de falla:** al revés que en [`k6_hpa.js`](#k6_hpajs-escalado-horizontal-hpa-y-rate-limiting-con-k6), los `409` y `410` no cuentan en `http_req_failed`. Acá son el resultado esperado para la mayoría: con 1000 compradores y 100 asientos, 900 tienen que quedarse sin asiento, y contarlos como falla daría un 90% de "errores" con el sistema funcionando bien. Lo que importa se controla de otra forma: cada `409` se clasifica por su campo `error`. Solo `sin_cupo_del_tipo` y `vuelo_agotado` son respuestas válidas; un `409 idempotency_key_en_conflicto` cuenta en `respuestas_inesperadas` y hace fallar la prueba. `http_req_failed` queda para las fallas técnicas: `429`, `5xx` y errores de red.
+* **Por qué el Ingress de pruebas:** el rate limit de `k8s/ingress.yaml` es por IP (150 req/s, ráfaga de 750) y todos los compradores salen de la misma máquina. Con él, NGINX rechaza unos 900 pedidos con `429` y la prueba termina midiendo el rate limit. [`k8s/ingress-pruebas.yaml`](../k8s/ingress-pruebas.yaml) usa el mismo NGINX y el mismo balanceo hacia los Pods, pero sin límite, y solo atiende el host `pruebas.localhost`: el tráfico normal sigue limitado. `up.sh` no lo aplica. Sin él, `pruebas.localhost` cae en el Ingress normal y los rechazos aparecen en `reintentos_rate_limit`.
+* **Referencia medida** (kind, 20 CPUs, límites de 300m de CPU y 300Mi de memoria por Pod, por el Ingress de pruebas):
+  * **1000 y 2000 compradores, 100 asientos (6 corridas):** siempre 100 de 100 vendidos, sin sobreventa, compras dobles ni rechazos, y sin elecciones durante la venta. El vuelo se agotó en 0,8 a 5,4 s. Las corridas lentas coinciden con el Pod de la líder sin cuota de CPU en el 70 a 90% de los períodos de 100 ms (`nr_throttled` en `/sys/fs/cgroup/cpu.stat`).
+  * **3000 compradores: el sistema no lo soporta.** Kubernetes mató por memoria (`OOMKilled`) al Pod de la líder del vuelo y después a otro Pod con una de sus réplicas. Se dio el caso 2 de [`discusiones-pendientes.md`](../docs/discusiones-pendientes.md) (réplica en `recovering` más caída de la líder): el vuelo quedó trabado sin líder, la réplica con las compras se postula sin parar y la recreada no vota. Había 85 compras confirmadas en el log, pero solo 74 compradores recibieron la respuesta. `GET /vuelos/:id` muestra el vuelo con todos los asientos libres, porque responde la réplica recreada.
