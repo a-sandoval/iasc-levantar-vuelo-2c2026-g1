@@ -11,6 +11,8 @@ Scripts para probar el sistema a mano contra un servidor en ejecución.
 | [`k8s_resiliencia.sh`](./k8s_resiliencia.sh) | Resiliencia, partición, migración SSE y muerte real del Pod líder (`kubectl delete pod`) con auto-healing sobre Kubernetes (Fase 4) | `curl`, `kubectl`, `jq` |
 | [`k6_hpa.js`](./k6_hpa.js) | Prueba de carga con `k6` para disparar el HPA (3 -> 5 -> 3 Pods) y verificar Rate Limiting (429) en el Ingress NGINX | `k6` |
 | [`k6_flash_sale.js`](./k6_flash_sale.js) | Flash sale con `k6`: 1000 compradores a la vez contra un vuelo de 100 asientos; verifica que no se venda de más y mide la espera | `k6` |
+| [`flash_sale.sh`](./flash_sale.sh) | Flash sale con un solo comando: prepara el clúster y corre `k6_flash_sale.js` con 1000 compradores | `kubectl`, `k6`, `curl`, `jq` |
+| [`flash_sale_sobrecarga.sh`](./flash_sale_sobrecarga.sh) | Flash sale con 3000 compradores: reproduce la caída por memoria (hoy falla), muestra un diagnóstico y deja el clúster sano | `kubectl`, `k6`, `curl`, `jq` |
 | [`caida.sh`](./caida.sh) | Mata una réplica de un vuelo y verifica que el vuelo sigue sin perder ventas | `curl`, `elixir` |
 | [`ver_notificaciones.sh`](./ver_notificaciones.sh) | Muestra en vivo las notificaciones de un usuario | `curl` |
 | [`carrera.sh`](./carrera.sh) | Lanza una prueba de concurrencia completa con un solo comando | `curl` |
@@ -464,11 +466,12 @@ MODO=ratelimit k6 run scripts/k6_hpa.js
 ### `k6_flash_sale.js`: muchos compradores contra un solo vuelo
 
 ```bash
-kubectl apply -f k8s/ingress-pruebas.yaml   # una vez: Ingress sin rate limit en pruebas.localhost
-k6 run scripts/k6_flash_sale.js
-COMPRADORES=2000 ASIENTOS=ventana:50,pasillo:50 k6 run scripts/k6_flash_sale.js
-kubectl delete -f k8s/ingress-pruebas.yaml  # al terminar
+./scripts/flash_sale.sh                  # 1000 compradores: tiene que pasar
+./scripts/flash_sale_sobrecarga.sh       # 3000 compradores: hoy falla (falla conocida, ver abajo)
+COMPRADORES=2000 ./scripts/flash_sale.sh # otra escala; ASIENTOS cambia el cupo
 ```
+
+Los dos scripts aplican el Ingress de pruebas, esperan a que los Pods estén listos y conectados, y corren `k6_flash_sale.js`. `flash_sale_sobrecarga.sh` además muestra un diagnóstico: Pods reiniciados por memoria, rol de cada réplica del vuelo y lo que responde la API. Al final reinicia los Pods para dejar el clúster sano; con `--sin-limpiar` lo deja roto para inspeccionarlo. Para correr k6 a mano: `kubectl apply -f k8s/ingress-pruebas.yaml` y después `k6 run scripts/k6_flash_sale.js`.
 
 Reproduce el escenario del enunciado: miles de interesados compiten a la vez por los pocos asientos de una oferta. A diferencia de `k6_hpa.js`, que reparte el tráfico en 20 vuelos con cupo de sobra, acá toda la carga cae sobre la líder Raft de un único vuelo.
 
@@ -487,4 +490,4 @@ Reproduce el escenario del enunciado: miles de interesados compiten a la vez por
 * **Por qué el Ingress de pruebas:** el rate limit de `k8s/ingress.yaml` es por IP (150 req/s, ráfaga de 750) y todos los compradores salen de la misma máquina. Con él, NGINX rechaza unos 900 pedidos con `429` y la prueba termina midiendo el rate limit. [`k8s/ingress-pruebas.yaml`](../k8s/ingress-pruebas.yaml) usa el mismo NGINX y el mismo balanceo hacia los Pods, pero sin límite, y solo atiende el host `pruebas.localhost`: el tráfico normal sigue limitado. `up.sh` no lo aplica. Sin él, `pruebas.localhost` cae en el Ingress normal y los rechazos aparecen en `reintentos_rate_limit`.
 * **Referencia medida** (kind, 20 CPUs, límites de 300m de CPU y 300Mi de memoria por Pod, por el Ingress de pruebas):
   * **1000 y 2000 compradores, 100 asientos (6 corridas):** siempre 100 de 100 vendidos, sin sobreventa, compras dobles ni rechazos, y sin elecciones durante la venta. El vuelo se agotó en 0,8 a 5,4 s. Las corridas lentas coinciden con el Pod de la líder sin cuota de CPU en el 70 a 90% de los períodos de 100 ms (`nr_throttled` en `/sys/fs/cgroup/cpu.stat`).
-  * **3000 compradores: el sistema no lo soporta.** Kubernetes mató por memoria (`OOMKilled`) al Pod de la líder del vuelo y después a otro Pod con una de sus réplicas. Se dio el caso 2 de [`discusiones-pendientes.md`](../docs/discusiones-pendientes.md) (réplica en `recovering` más caída de la líder): el vuelo quedó trabado sin líder, la réplica con las compras se postula sin parar y la recreada no vota. Había 85 compras confirmadas en el log, pero solo 74 compradores recibieron la respuesta. `GET /vuelos/:id` muestra el vuelo con todos los asientos libres, porque responde la réplica recreada.
+  * **3000 compradores: el sistema no lo soporta** (se reproduce con `flash_sale_sobrecarga.sh`; pasó en 2 de 2 corridas). Kubernetes mató por memoria (`OOMKilled`) al Pod de la líder del vuelo y después a otro Pod con una de sus réplicas. Se dio el caso 2 de [`discusiones-pendientes.md`](../docs/discusiones-pendientes.md) (réplica en `recovering` más caída de la líder): el vuelo quedó trabado sin líder, la réplica con las compras se postula sin parar y la recreada no vota. Había 85 compras confirmadas en el log, pero solo 74 compradores recibieron la respuesta. `GET /vuelos/:id` muestra el vuelo con todos los asientos libres, porque responde la réplica recreada.

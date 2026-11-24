@@ -71,6 +71,8 @@ export const options = {
   },
   setupTimeout: '60s',
   teardownTimeout: '60s',
+  // pruebas.localhost apunta a esta máquina sin depender del DNS de cada sistema operativo
+  hosts: { 'pruebas.localhost': '127.0.0.1' },
   summaryTrendStats: ['min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   thresholds: {
     compras_confirmadas: [`count==${COMPRAS_ESPERADAS}`],
