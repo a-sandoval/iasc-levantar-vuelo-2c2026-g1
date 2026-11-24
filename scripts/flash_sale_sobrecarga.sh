@@ -39,7 +39,8 @@ for pid <- miembros do
     s = :sys.get_state(pid, 3000)
     r = s.raft
     extra = if r.recovering, do: ", en recovering (no vota)", else: ""
-    IO.puts("  #{node(pid)}: #{r.role}#{extra}, término #{r.current_term}, #{map_size(s.core.compras)} compras")
+    claves = for %{command: {:reservar, _, _, clave, _}} <- r.log, uniq: true, do: clave
+    IO.puts("  #{node(pid)}: #{r.role}#{extra}, término #{r.current_term}, #{map_size(s.core.compras)} compras aplicadas, #{length(claves)} pedidos de compra en el log")
   catch
     _, _ -> IO.puts("  #{node(pid)}: no responde")
   end
@@ -92,21 +93,40 @@ curl -s -m 10 "$BASE_URL/vuelos/$VUELO/reservas" 2>/dev/null |
   jq -r '"  estado \(.vuelo.estado), \(.vuelo.compras | length) compras, origen_datos \(.origen_datos)"' 2>/dev/null ||
   echo "  no responde"
 
+# Trabado: quedan réplicas vivas y ninguna es líder. Si no queda ninguna, el vuelo se cerró.
+TRABADO=0
+if echo "$REPLICAS" | grep -qE ': (candidate|follower)' && ! echo "$REPLICAS" | grep -q ': leader'; then
+  TRABADO=1
+fi
+
 echo
 if [ $codigo -eq 0 ] && [ -z "$OOM" ]; then
   echo "✅ El sistema soportó $COMPRADORES compradores: la falla no se reprodujo."
-elif [ $codigo -eq 0 ]; then
-  echo "⚠️  Las ventas fueron correctas, pero murieron Pods por falta de memoria."
-  echo "   Esta vez el vuelo alcanzó a agotarse antes: si un Pod muere en plena venta, el vuelo"
-  echo "   puede quedar trabado sin líder (caso 2 de docs/discusiones-pendientes.md)."
-  codigo=1
-elif ! echo "$REPLICAS" | grep -q ': leader'; then
+elif [ $TRABADO -eq 1 ]; then
   echo "❌ Se reprodujo la falla: el vuelo quedó sin líder después de $CONFIRMADAS compras confirmadas al cliente."
-  echo "   Ninguna réplica puede ganar la elección: es el caso 2 de docs/discusiones-pendientes.md."
+  if echo "$REPLICAS" | grep -q 'recovering'; then
+    echo "   Ninguna réplica puede ganar la elección: la recreada está en recovering y no vota"
+    echo "   (caso 2 de docs/discusiones-pendientes.md)."
+  else
+    echo "   Murieron dos de sus tres réplicas y la que queda no alcanza para elegir líder."
+  fi
   echo "   Sin líder no se vende de más (las compras responden 503), pero el vuelo no vuelve a vender ni vence."
+  # Cota mínima: pedidos distintos en el log más completo que sobrevivió contra compras confirmadas
+  EN_LOG=$(echo "$REPLICAS" | grep -oE '[0-9]+ pedidos de compra en el log' | awk '{print $1}' | sort -n | tail -1)
+  if [ -n "$EN_LOG" ] && [ "$CONFIRMADAS" -gt "$EN_LOG" ] 2>/dev/null; then
+    echo "   ⚠️  Al menos $((CONFIRMADAS - EN_LOG)) compras confirmadas al cliente no están en ninguna réplica viva: se perdieron."
+  fi
+  codigo=1
+elif [ -n "$OOM" ]; then
+  echo "⚠️  Murieron Pods por falta de memoria, pero el vuelo no quedó trabado: alcanzó a agotarse o"
+  echo "   conservó líder. Si los Pods mueren en plena venta, el vuelo puede quedar trabado sin líder"
+  echo "   (caso 2 de docs/discusiones-pendientes.md)."
+  if [ $codigo -ne 0 ]; then
+    echo "   Además fallaron umbrales de k6: buscá arriba los marcados con ✗."
+  fi
+  codigo=1
 else
-  echo "❌ El sistema no soportó $COMPRADORES compradores, pero el vuelo conserva líder:"
-  echo "   buscá arriba los umbrales y verificaciones marcados con ✗."
+  echo "❌ El sistema no soportó $COMPRADORES compradores: buscá arriba los umbrales y verificaciones marcados con ✗."
 fi
 
 echo
