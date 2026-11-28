@@ -1093,7 +1093,10 @@ defmodule LevantarVuelo.Vuelo do
     do: {:error, :no_disponible}
 
   defp reintentar_compra(destino, pedido, restantes) do
-    Process.sleep(@espera_inicial_ms * Integer.pow(2, @reintentos_compra - restantes))
+    # Backoff exponencial con jitter (±25%) para evitar thundering herd contra la nueva líder
+    base = @espera_inicial_ms * Integer.pow(2, @reintentos_compra - restantes)
+    desvio = max(1, div(base, 4))
+    Process.sleep(base - desvio + :rand.uniform(desvio * 2) - 1)
 
     siguiente =
       cond do
