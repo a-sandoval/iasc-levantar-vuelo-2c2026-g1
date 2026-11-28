@@ -1067,5 +1067,74 @@ defmodule LevantarVuelo.VueloTest do
 
       assert length(:sys.get_state(lider(vuelo_id)).raft.log) == largo_antes
     end
+
+    test "un pedido sin cupo del tipo se rechaza sin anotarse en el log" do
+      vuelo_id = "VUE-RAFT-SINCUPO-#{System.unique_integer([:positive])}"
+
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1, "pasillo" => 2}))
+
+      {:ok, compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-ventana")
+      largo_antes = length(:sys.get_state(lider(vuelo_id)).raft.log)
+
+      assert {:error, :sin_cupo_del_tipo, %{ventana: 0, pasillo: 2}} =
+               Vuelo.comprar(vuelo_id, "beto", "ventana", "k-otra-ventana")
+
+      # Pide más de lo que queda de un tipo que todavía tiene cupo
+      assert {:error, :sin_cupo_del_tipo, %{ventana: 0, pasillo: 2}} =
+               Vuelo.comprar(vuelo_id, "beto", %{"pasillo" => 3}, "k-tres-pasillos")
+
+      assert length(:sys.get_state(lider(vuelo_id)).raft.log) == largo_antes
+
+      # El reintento de la compra confirmada sigue respondiendo la compra original
+      assert {:ok, ^compra} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-ventana")
+
+      # Con cupo se propone como siempre
+      assert {:ok, _} = Vuelo.comprar(vuelo_id, "beto", "pasillo", "k-pasillo")
+      assert length(:sys.get_state(lider(vuelo_id)).raft.log) > largo_antes
+    end
+
+    test "sin cupo y con la clave en una compra sin confirmar, responde conflicto de clave" do
+      vuelo_id = "VUE-RAFT-CLAVE-#{System.unique_integer([:positive])}"
+
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 1, "pasillo" => 2}))
+
+      {:ok, _} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-ventana")
+      pid_lider = lider(vuelo_id)
+      seguidoras = List.delete(replicas(vuelo_id), pid_lider)
+
+      con_clave = fn ->
+        :sys.get_state(pid_lider).raft.log
+        |> Enum.count(&match?(%{command: {:reservar, _, _, "k-repetida", _}}, &1))
+      end
+
+      # Con las seguidoras suspendidas la líder no confirma nada: las compras quedan en el log.
+      # Se le pide directo a la líder y se reanuda enseguida, antes de que el check quorum la
+      # haga renunciar (una ventana de elección sin respuestas de la mayoría).
+      Enum.each(seguidoras, &:sys.suspend/1)
+
+      try do
+        primera = Task.async(fn -> Vuelo.reservar(pid_lider, "beto", "pasillo", "k-repetida") end)
+        esperar(fn -> con_clave.() == 1 end)
+
+        # Misma clave, otro usuario y sin cupo de ventana: se propone en lugar de rechazarse
+        segunda = Task.async(fn -> Vuelo.reservar(pid_lider, "caro", "ventana", "k-repetida") end)
+        esperar(fn -> con_clave.() == 2 end)
+
+        Enum.each(seguidoras, &:sys.resume/1)
+
+        assert {:ok, %{usuario_id: "beto"}} = Task.await(primera)
+        assert {:error, :idempotency_key_en_conflicto} = Task.await(segunda)
+      after
+        Enum.each(seguidoras, fn pid ->
+          try do
+            :sys.resume(pid)
+          catch
+            _, _ -> :ok
+          end
+        end)
+      end
+    end
   end
 end

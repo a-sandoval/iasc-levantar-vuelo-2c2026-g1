@@ -221,7 +221,8 @@ defmodule LevantarVuelo.Vuelo do
 
   El tercer argumento es la selección de asientos, en cualquiera de las formas de
   `Core.normalizar_seleccion/1`. Se compran todos los asientos pedidos o ninguno. Si falta cupo,
-  retorna `{:error, :sin_cupo_del_tipo, disponibles}` con el cupo que había al aplicar el pedido.
+  retorna `{:error, :sin_cupo_del_tipo, disponibles}` con el cupo que vio la líder. Si ya con su
+  estado aplicado no alcanza, la líder responde sin anotar el pedido en el log.
 
   La compra se le pide a cualquier réplica del vuelo; si es seguidora, se sigue la redirección
   hasta la líder. Mientras hay una elección en curso se reintenta con espera creciente, siempre
@@ -587,11 +588,51 @@ defmodule LevantarVuelo.Vuelo do
         {:reply, {:error, motivo}, state}
 
       true ->
-        comando = {:reservar, usuario_id, seleccion, clave, metadata}
-        {:ok, indice, raft, efectos} = Raft.propose(state.raft, comando)
-        state = %{state | pendientes: Map.put(state.pendientes, indice, from)}
-        procesar(state, {raft, efectos})
+        case sin_cupo_seguro(state, usuario_id, seleccion, clave, metadata) do
+          {:error, :sin_cupo_del_tipo, _disponibles} = rechazo ->
+            {:reply, rechazo, state}
+
+          :proponer ->
+            comando = {:reservar, usuario_id, seleccion, clave, metadata}
+            {:ok, indice, raft, efectos} = Raft.propose(state.raft, comando)
+            state = %{state | pendientes: Map.put(state.pendientes, indice, from)}
+            procesar(state, {raft, efectos})
+        end
     end
+  end
+
+  # Rechazo anticipado por falta de cupo. La líder evalúa el pedido contra su estado aplicado
+  # con la misma función que usa al aplicar la entrada (idempotencia, vencimiento y cupo, en ese
+  # orden) y descarta el resultado. Si da :sin_cupo_del_tipo responde sin proponer: los asientos
+  # solo bajan y el estado aplicado es un prefijo de lo confirmado (también en una líder
+  # depuesta), así que ninguna entrada posterior tendría cupo para esta selección.
+  #
+  # Si en el log hay una compra sin aplicar con la misma clave, se propone igual: la respuesta
+  # depende de cómo termine esa compra (si se confirma con otro usuario u otra selección, esta
+  # tiene que responder :idempotency_key_en_conflicto), y eso lo decide el log.
+  #
+  # Cualquier otro resultado se propone como siempre. Un "sí" no se puede adelantar: puede haber
+  # entradas anteriores sin aplicar que se lleven ese cupo. Tampoco el vencimiento: un reintento
+  # de una compra todavía sin confirmar tiene que responder la compra original si se confirma.
+  #
+  # No cambia Raft ni lo que aplican las réplicas: decide qué se propone, y Core sigue siendo la
+  # autoridad al aplicar.
+  defp sin_cupo_seguro(state, usuario_id, seleccion, clave, metadata) do
+    with {{:error, :sin_cupo_del_tipo, _disponibles} = rechazo, _core} <-
+           aplicar_compra(state, usuario_id, seleccion, clave, metadata),
+         false <- clave_sin_aplicar?(state, clave) do
+      rechazo
+    else
+      _otro -> :proponer
+    end
+  end
+
+  # Busca la clave entre las entradas del log que esta réplica todavía no aplicó, propuestas por
+  # ella o heredadas de una líder anterior. La posición en el log coincide con el índice.
+  defp clave_sin_aplicar?(state, clave) do
+    state.raft.log
+    |> Enum.drop(state.aplicado_hasta)
+    |> Enum.any?(&match?(%{command: {:reservar, _, _, ^clave, _}}, &1))
   end
 
   @impl true
