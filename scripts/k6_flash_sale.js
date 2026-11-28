@@ -18,6 +18,7 @@
 //   COMPRADORES  compradores simultáneos, uno por VU (por defecto 1000)
 //   ASIENTOS     cupo del vuelo, "tipo:cantidad,..." (por defecto ventana:40,pasillo:40,entre_asientos:20)
 //   INTENTOS     reintentos por comprador ante 429, 503 o error de red (por defecto 8)
+//   INGRESS_IP   IP a la que apunta pruebas.localhost (por defecto 127.0.0.1)
 
 import http from 'k6/http';
 import { check, sleep, fail } from 'k6';
@@ -48,8 +49,6 @@ const cambios_de_asiento = new Counter('cambios_de_asiento');
 const reintentos_rate_limit = new Counter('reintentos_rate_limit');
 // 503 de la aplicación: el vuelo no tuvo líder que respondiera a tiempo
 const reintentos_sin_lider = new Counter('reintentos_sin_lider');
-// 503 de la aplicación: el nodo ya tenía demasiadas compras del vuelo esperando a la líder
-const reintentos_saturado = new Counter('reintentos_saturado');
 const reintentos_red = new Counter('reintentos_red');
 // Verificación final contra el estado del vuelo en el servidor
 const verificaciones_fallidas = new Counter('verificaciones_fallidas');
@@ -71,8 +70,9 @@ export const options = {
   },
   setupTimeout: '60s',
   teardownTimeout: '60s',
-  // pruebas.localhost apunta a esta máquina sin depender del DNS de cada sistema operativo
-  hosts: { 'pruebas.localhost': '127.0.0.1' },
+  // pruebas.localhost apunta a esta máquina sin depender del DNS de cada sistema operativo.
+  // INGRESS_IP lo cambia: flash_sale.sh con K6_EN_KIND=1 pasa la IP del nodo de kind
+  hosts: { 'pruebas.localhost': __ENV.INGRESS_IP || '127.0.0.1' },
   summaryTrendStats: ['min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   thresholds: {
     compras_confirmadas: [`count==${COMPRAS_ESPERADAS}`],
@@ -176,8 +176,6 @@ export default function (data) {
       reintentos_rate_limit.add(1);
     } else if (res.status === 503 && error === 'vuelo_no_disponible') {
       reintentos_sin_lider.add(1);
-    } else if (res.status === 503 && error === 'vuelo_saturado') {
-      reintentos_saturado.add(1);
     } else if (res.status === 0 || res.status >= 500) {
       // Incluye un 503 sin JSON: NGINX no encontró un Pod que respondiera
       reintentos_red.add(1);

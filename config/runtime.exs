@@ -75,5 +75,6 @@ if config_env() != :test do
     cluster_size: entero_env.("RAFT_CLUSTER_SIZE", replicas_por_defecto),
     heartbeat_ms: entero_env.("RAFT_HEARTBEAT_MS", 50),
     election_min_ms: entero_env.("RAFT_ELECTION_MIN_MS", 150),
-    election_max_ms: entero_env.("RAFT_ELECTION_MAX_MS", 300)
+    election_max_ms: entero_env.("RAFT_ELECTION_MAX_MS", 300),
+    max_entradas_append: entero_env.("RAFT_MAX_ENTRADAS_APPEND", 64)
 end

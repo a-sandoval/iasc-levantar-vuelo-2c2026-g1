@@ -191,13 +191,14 @@ defmodule LevantarVuelo.Web.Router do
       {:ok, compra} ->
         json_response(conn, 200, %{status: "confirmada", compra: compra})
 
-      {:error, :sin_cupo_del_tipo} ->
+      # El cupo vigente llega con el rechazo: no se vuelve a consultar a la líder
+      {:error, :sin_cupo_del_tipo, disponibles} ->
         {:ok, pedido} = seleccion
 
         json_response(conn, 409, %{
           error: "sin_cupo_del_tipo",
           solicitado: Vuelo.detalle_solicitado(pedido),
-          disponibles: disponibles_actuales(vuelo_id),
+          disponibles: disponibles,
           mensaje:
             "No hay cupo para todos los asientos solicitados; no se compró ninguno. Elegir otra selección"
         })
@@ -228,15 +229,6 @@ defmodule LevantarVuelo.Web.Router do
         json_response(conn, 503, %{
           error: "vuelo_no_disponible",
           mensaje: "El vuelo no pudo responder; reintentar con la misma idempotency_key"
-        })
-
-      {:error, :vuelo_saturado} ->
-        conn
-        |> put_resp_header("retry-after", "1")
-        |> json_response(503, %{
-          error: "vuelo_saturado",
-          mensaje:
-            "El vuelo tiene demasiadas compras en curso; reintentar en unos instantes con la misma idempotency_key"
         })
 
       {:error, :vuelo_agotado} ->
@@ -304,6 +296,9 @@ defmodule LevantarVuelo.Web.Router do
           vuelo: VueloView.completo(vuelo)
         })
 
+      {:error, :no_disponible} ->
+        vuelo_no_responde(conn)
+
       {:error, :vuelo_no_encontrado} ->
         json_response(conn, 404, %{
           error: "vuelo_no_encontrado",
@@ -320,6 +315,9 @@ defmodule LevantarVuelo.Web.Router do
           origen_datos: to_string(origen_datos),
           vuelo: VueloView.publico(vuelo)
         })
+
+      {:error, :no_disponible} ->
+        vuelo_no_responde(conn)
 
       {:error, :vuelo_no_encontrado} ->
         json_response(conn, 404, %{
@@ -406,12 +404,14 @@ defmodule LevantarVuelo.Web.Router do
     |> send_resp(status, Jason.encode!(data))
   end
 
-  # Cupo vigente para que el cliente pueda elegir otra selección (nil si el vuelo ya cerró)
-  defp disponibles_actuales(vuelo_id) do
-    case Vuelo.obtener(vuelo_id) do
-      {:ok, :memoria_activa, vuelo} -> vuelo.disponibles
-      _ -> nil
-    end
+  # El vuelo está activo pero su réplica no respondió a tiempo: existe, no es un 404
+  defp vuelo_no_responde(conn) do
+    conn
+    |> put_resp_header("retry-after", "1")
+    |> json_response(503, %{
+      error: "vuelo_no_disponible",
+      mensaje: "El vuelo está activo pero no respondió a tiempo; reintentar en unos instantes"
+    })
   end
 
   defp extraer_filtros(params) do

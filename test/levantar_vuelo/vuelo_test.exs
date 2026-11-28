@@ -122,7 +122,10 @@ defmodule LevantarVuelo.VueloTest do
           asientos: %{ventana: 0, pasillo: 1, entre_asientos: 0}
         })
 
-      assert {:error, :sin_cupo_del_tipo} = Vuelo.reservar(pid, "ana", :ventana, "idem-2")
+      # El rechazo trae el cupo vigente para elegir otra selección
+      assert {:error, :sin_cupo_del_tipo, %{ventana: 0, pasillo: 1, entre_asientos: 0}} =
+               Vuelo.reservar(pid, "ana", :ventana, "idem-2")
+
       assert Vuelo.estado(pid).disponibles.pasillo == 1
     end
 
@@ -322,7 +325,8 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, ^compra} = Vuelo.comprar(vuelo_id, "usr_1", "ventana", "k-1")
 
       # Sin cupo de ventana
-      assert {:error, :sin_cupo_del_tipo} = Vuelo.comprar(vuelo_id, "usr_2", "ventana", "k-2")
+      assert {:error, :sin_cupo_del_tipo, %{ventana: 0, pasillo: 1}} =
+               Vuelo.comprar(vuelo_id, "usr_2", "ventana", "k-2")
 
       # Comprar último pasillo agota el vuelo
       assert {:ok, _} = Vuelo.comprar(vuelo_id, "usr_3", "pasillo", "k-3")
@@ -332,32 +336,6 @@ defmodule LevantarVuelo.VueloTest do
                Vuelo.comprar(vuelo_id, "usr_4", "pasillo", "k-4")
     end
 
-    test "comprar/4 rechaza con :vuelo_saturado si el nodo ya tiene el tope de compras en curso" do
-      {:ok, %{id: vuelo_id}} =
-        Vuelo.publicar(%{
-          "aerolinea" => "AR",
-          "numero_vuelo" => "SAT-#{System.unique_integer([:positive])}",
-          "origen" => "EZE",
-          "destino" => "MAD",
-          "tipo_avion" => "Airbus 320",
-          "fecha_hora" => "2026-11-15T14:30",
-          "tiempo_oferta_ms" => 120_000,
-          "asientos" => %{"ventana" => 2, "pasillo" => 0, "entre_asientos" => 0}
-        })
-
-      # Con tope 0 no entra ninguna: se rechaza sin llegar a la líder y sin dejar el contador ocupado
-      Application.put_env(:levantar_vuelo, :compras_en_curso_por_vuelo, 0)
-      on_exit(fn -> Application.delete_env(:levantar_vuelo, :compras_en_curso_por_vuelo) end)
-
-      assert {:error, :vuelo_saturado} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-sat")
-      assert :ets.lookup(:compras_en_curso, vuelo_id) == []
-
-      # Con lugar, la misma compra (misma clave) entra y libera su lugar al terminar
-      Application.put_env(:levantar_vuelo, :compras_en_curso_por_vuelo, 1)
-      assert {:ok, %{id: "k-sat"}} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-sat")
-      assert :ets.lookup(:compras_en_curso, vuelo_id) == []
-    end
-
     test "comprar/4 con varios asientos es atómico e idempotente" do
       vuelo_id = "VUE-MULTI-#{System.unique_integer([:positive])}"
 
@@ -365,7 +343,7 @@ defmodule LevantarVuelo.VueloTest do
         Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => 2, "pasillo" => 2}))
 
       # Pide más ventanas de las que hay: no se lleva tampoco el pasillo
-      assert {:error, :sin_cupo_del_tipo} =
+      assert {:error, :sin_cupo_del_tipo, %{ventana: 2, pasillo: 2, entre_asientos: 0}} =
                Vuelo.comprar(vuelo_id, "ana", %{"ventana" => 3, "pasillo" => 1}, "k-sin-cupo")
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
@@ -407,7 +385,7 @@ defmodule LevantarVuelo.VueloTest do
         |> Enum.map(fn {:ok, res} -> res end)
 
       assert Enum.count(resultados, &match?({:ok, _}, &1)) == 2
-      assert Enum.count(resultados, &(&1 == {:error, :sin_cupo_del_tipo})) == 8
+      assert Enum.count(resultados, &match?({:error, :sin_cupo_del_tipo, _}, &1)) == 8
 
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles == %{ventana: 1, pasillo: 1, entre_asientos: 0}
@@ -425,7 +403,8 @@ defmodule LevantarVuelo.VueloTest do
       assert compra_b.asientos == %{ventana: 1}
 
       # A llega tarde por la ventana: se le rechaza y puede elegir otro asiento
-      assert {:error, :sin_cupo_del_tipo} = Vuelo.comprar(vuelo_id, "A", "ventana", "k-A-1")
+      assert {:error, :sin_cupo_del_tipo, %{ventana: 0, pasillo: 1}} =
+               Vuelo.comprar(vuelo_id, "A", "ventana", "k-A-1")
 
       # C no tiene preferencia: se lleva el asiento que queda y el vuelo cierra
       assert {:ok, compra_c} = Vuelo.comprar(vuelo_id, "C", nil, "k-C")
@@ -476,6 +455,17 @@ defmodule LevantarVuelo.VueloTest do
 
       # No se propaga la caída a quien compra, ni se confunde con un vuelo cerrado o inexistente
       assert {:error, :no_disponible} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k1")
+    end
+
+    test "obtener/1 responde :no_disponible, y no vuelo inexistente, si la réplica no responde" do
+      vuelo_id = "VUE-OBT-CAIDO-#{System.unique_integer([:positive])}"
+      registrar_actor_que_falla(vuelo_id)
+
+      # El vuelo tiene réplicas en :pg: existe aunque ahora no se lo pueda leer
+      assert {:error, :no_disponible} = Vuelo.obtener(vuelo_id)
+
+      # Sin réplicas ni histórico sí es un vuelo inexistente
+      assert {:error, :vuelo_no_encontrado} = Vuelo.obtener("#{vuelo_id}-otro")
     end
 
     test "comprar/4 responde :no_disponible, y no vuelo inexistente, si el vuelo no tiene líder" do
