@@ -477,7 +477,7 @@ Esta prueba simula el escenario del enunciado: muchos compradores compran los as
 | Comando | Compradores | Resultado esperado hoy |
 | :--- | :--- | :--- |
 | `./scripts/flash_sale.sh` | 1000 | Pasa |
-| `./scripts/flash_sale_sobrecarga.sh` | 3000 | Falla. Es un problema conocido: ver el [tema 6 de `discusiones-pendientes.md`](../docs/discusiones-pendientes.md#6-pérdida-de-líder-en-cascada-con-muchos-compradores) |
+| `./scripts/flash_sale_sobrecarga.sh` | 3000 | Falla. Es un problema conocido: pérdida de líder en cascada con muchos compradores |
 
 Variables de entorno opcionales:
 
@@ -559,5 +559,3 @@ Entorno: kind, 20 CPUs, límites de 300m de CPU y 300 MiB de memoria por Pod.
 | :--- | :--- | :--- |
 | 1000 y 2000 | 6 | 100 de 100 asientos vendidos en todas las corridas. Sin sobreventa ni compras dobles. El vuelo se agota en 0,8–5,4 s. |
 | 3000 | 7 | Pods terminados por memoria en 6 corridas. Vuelo sin líder de forma permanente en 3 corridas. Compras confirmadas perdidas en 1 corrida. |
-
-La causa y las opciones de corrección están en el [tema 6 de `discusiones-pendientes.md`](../docs/discusiones-pendientes.md#6-pérdida-de-líder-en-cascada-con-muchos-compradores).
