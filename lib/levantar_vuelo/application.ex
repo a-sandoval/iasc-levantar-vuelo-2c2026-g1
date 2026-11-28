@@ -3,10 +3,13 @@ defmodule LevantarVuelo.Application do
   Árbol de supervisión raíz del nodo.
 
   Estrategia: :one_for_one en la raíz para garantizar aislamiento de radios de falla (blast radius).
-  Supervisa los subsistemas mayores:
-  1. Cluster.Supervisor (libcluster mesh)
-  2. CoreSupervisor (LocalStore ETS + VuelosSupervisor)
-  3. WebSupervisor (SseRegistry + SseDispatcher + Bandit)
+  Supervisa los subsistemas mayores, en orden de arranque:
+  1. CoreSupervisor (LocalStore ETS + GarbageCollector + Reconciler + VuelosRegistry + VuelosSupervisor)
+  2. WebSupervisor (SseRegistry + SseDispatcher + Bandit)
+  3. Cluster.Supervisor (libcluster mesh), último para que el nodo ya pueda atender a sus pares
+     cuando se une a la malla.
+
+  `:pg` se arranca antes del árbol (`asegurar_pg/0`), fuera de la supervisión.
   """
 
   use Application
