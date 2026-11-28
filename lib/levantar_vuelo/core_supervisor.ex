@@ -5,8 +5,10 @@ defmodule LevantarVuelo.CoreSupervisor do
   Aísla el radio de falla del estado en memoria y los actores de vuelos:
   - LevantarVuelo.Store.LocalStore (GenServer guardián de ETS)
   - LevantarVuelo.Store.GarbageCollector (Garbage Collection periódico de notificaciones y alertas vencidas)
-  - LevantarVuelo.VuelosRegistry (Registry de claves únicas: un solo actor por ID de vuelo)
-  - LevantarVuelo.VuelosSupervisor (DynamicSupervisor de los actores Vuelo)
+  - LevantarVuelo.Store.Reconciler (Anti-Entropy y difusión de deltas del Data Store AP)
+  - LevantarVuelo.VuelosRegistry (Registry de claves únicas `{id, réplica}`: una sola réplica por
+    vuelo y número de réplica en este nodo)
+  - LevantarVuelo.VuelosSupervisor (DynamicSupervisor de las réplicas Raft de los vuelos)
   """
 
   use Supervisor

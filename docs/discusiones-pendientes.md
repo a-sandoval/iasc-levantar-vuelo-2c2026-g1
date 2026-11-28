@@ -9,7 +9,7 @@ Temas abiertos después de implementar la Fase 3 (consenso Raft para los vuelos 
 | 3 | Consultas que pueden estar atrasadas | Decidido: coherente con AP, se mantiene y se documenta |
 | 4 | Monitoreo y retiro ordenado de nodos | Siguiente iteración del TP |
 | 5 | Entrega de notificaciones SSE | Decidido: se deja como está y se documenta (la consigna lo deja a criterio del grupo) |
-| 6 | Pérdida de líder en cascada con muchos compradores | Pendiente |
+| 6 | Pérdida de líder en cascada con muchos compradores | Corrección parcial: control de flujo de AppendEntries. Sin Pods `OOMKilled`, pero sigue habiendo elecciones en plena venta |
 
 ## Criterio para decidir: qué prioriza cada dato según CAP
 
@@ -125,7 +125,7 @@ Revisado contra el código actual ([`sse_controller.ex`](../lib/levantar_vuelo/w
 
 ## 6. Pérdida de líder en cascada con muchos compradores
 
-**Estado.** Pendiente. El problema se reproduce con `./scripts/flash_sale_sobrecarga.sh`: 3000 compradores contra un vuelo de 100 asientos (ver [`scripts/README.md`](../scripts/README.md#k6_flash_salejs-muchos-compradores-contra-un-solo-vuelo)).
+**Estado.** Corrección parcial (ver **Corrección** y **Medición** al final del tema): sigue habiendo elecciones en plena venta. El problema se reproduce con `./scripts/flash_sale_sobrecarga.sh`: 3000 compradores contra un vuelo de 100 asientos (ver [`scripts/README.md`](../scripts/README.md#k6_flash_salejs-muchos-compradores-contra-un-solo-vuelo)).
 
 **Contexto.**
 
@@ -138,6 +138,8 @@ Revisado contra el código actual ([`sse_controller.ex`](../lib/levantar_vuelo/w
 **Qué pasa hoy.**
 
 La líder programa cada heartbeat con un mensaje a sí misma (`Process.send_after/3` en `programar/3`, [`vuelo.ex`](../lib/levantar_vuelo/vuelo.ex)). Este mensaje entra al mismo buzón que los pedidos de compra. Por eso, el heartbeat espera detrás de todos los pedidos anteriores.
+
+> **Precisión.** El heartbeat atrasado no alcanza para explicar las elecciones: antes de la corrección, `Raft.propose/2` mandaba un AppendEntries a cada seguidora con cada compra, así que con carga las seguidoras recibían más mensajes, no menos. Lo que hace que una seguidora pase 150–300 ms sin procesar nada de la líder es el costo de cada mensaje. Las respuestas de las seguidoras esperan detrás de miles de compras en el buzón de la líder, `next_index` no avanza, y cada AppendEntries reenvía todo lo no confirmado (crecimiento cuadrático, mensajes de 17–70 KB). A eso se suman el límite de CPU del Pod y las pausas de GC de un proceso de más de 100 MB.
 
 ```
 Sin carga:
@@ -191,13 +193,29 @@ En 7 corridas con 3000 compradores:
 
 **Opciones.**
 
-- Limitar los pedidos pendientes por vuelo y rechazar el exceso con una respuesta rápida. El límite puede estar en la líder o antes, en la fachada, con un contador por vuelo.
 - Enviar el heartbeat desde un proceso separado, para que no espere detrás de los pedidos.
 - Limitar la cantidad de entradas en cada AppendEntries.
 - En `fallback_historico`, buscar solo la clave de idempotencia y no copiar el vuelo cerrado completo.
 - Reducir la memoria que retienen las conexiones HTTP inactivas.
 - Aumentar los límites de memoria y CPU de los Pods. Esta opción mueve el límite, pero no cambia el comportamiento.
 - Revisar la decisión del tema 2 con estos datos.
+
+**Corrección.** Se aplicó el control de flujo de AppendEntries contra el reenvío cuadrático. No cambia las reglas de Raft.
+
+- **Qué hace** (sección "Control de flujo" de [`raft.ex`](../lib/levantar_vuelo/raft.ex)). La líder tiene como máximo un AppendEntries sin respuesta por seguidora, y cada mensaje lleva como máximo 64 entradas (`RAFT_MAX_ENTRADAS_APPEND`). Las propuestas que llegan mientras tanto salen juntas en el mensaje siguiente. El heartbeat manda siempre: es el reintento si un mensaje se perdió.
+- **Por qué no se sale de Raft.** La figura 2 del paper define qué lleva un AppendEntries (entradas desde `nextIndex`) y que la líder lo reintenta hasta que la seguidora responda. No obliga a mandar un mensaje por propuesta ni todo el log pendiente en cada uno. La tesis de Ongaro (§10.2) trata el batching y el pipelining como optimizaciones de implementación, y las implementaciones de producción hacen lo mismo: `MaxInflightMsgs` y `MaxSizePerMsg` en etcd/raft, `MaxAppendEntries = 64` en hashicorp/raft.
+- **Por qué la seguridad no cambia.** La seguridad depende de la verificación de `prev_log_index` y `prev_log_term` en la seguidora, de la regla de voto y de la regla de confirmación por mayoría del término actual. Ninguna de las tres se tocó. Lo que cambia es cuándo y con cuántas entradas se manda cada mensaje: solo afecta el rendimiento.
+
+Quedan sin aplicar: el heartbeat en otro proceso (con el riesgo de hacer parecer viva a una líder trabada), la copia del vuelo cerrado en `fallback_historico` y la memoria de las conexiones HTTP inactivas.
+
+**Medición.** 3000 compradores contra 100 asientos, con k6 dentro de la red de kind (`K6_EN_KIND=1`), 3 Pods fijos y límites de 300m de CPU y 300 MiB por Pod. En todas las corridas se vendieron exactamente 100 asientos, sin compras dobles.
+
+| Configuración | Corridas que pasan | Pods `OOMKilled` | Corridas con elecciones en plena venta | Tiempo hasta agotarse | Pico de memoria por Pod |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Sin corrección | 3 de 4 | 1 corrida | 2 de 4 | 1,8 – 40 s | hasta 293 MiB |
+| Control de flujo de AppendEntries | 3 de 3 | 0 | 3 de 3 | 3,5 – 23,5 s | hasta 298 MiB |
+
+Con el control de flujo no murió ningún Pod, pero hubo elecciones en plena venta en las 3 corridas. El pico de memoria sigue cerca del límite del Pod: las ~1000 conexiones HTTP abiertas por Pod siguen pendientes.
 
 ## Resueltos o descartados
 

@@ -18,6 +18,7 @@
 //   COMPRADORES  compradores simultáneos, uno por VU (por defecto 1000)
 //   ASIENTOS     cupo del vuelo, "tipo:cantidad,..." (por defecto ventana:40,pasillo:40,entre_asientos:20)
 //   INTENTOS     reintentos por comprador ante 429, 503 o error de red (por defecto 8)
+//   INGRESS_IP   IP a la que apunta pruebas.localhost (por defecto 127.0.0.1)
 
 import http from 'k6/http';
 import { check, sleep, fail } from 'k6';
@@ -69,8 +70,9 @@ export const options = {
   },
   setupTimeout: '60s',
   teardownTimeout: '60s',
-  // pruebas.localhost apunta a esta máquina sin depender del DNS de cada sistema operativo
-  hosts: { 'pruebas.localhost': '127.0.0.1' },
+  // pruebas.localhost apunta a esta máquina sin depender del DNS de cada sistema operativo.
+  // INGRESS_IP lo cambia: flash_sale.sh con K6_EN_KIND=1 pasa la IP del nodo de kind
+  hosts: { 'pruebas.localhost': __ENV.INGRESS_IP || '127.0.0.1' },
   summaryTrendStats: ['min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   thresholds: {
     compras_confirmadas: [`count==${COMPRAS_ESPERADAS}`],

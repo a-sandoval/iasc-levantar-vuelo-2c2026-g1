@@ -633,6 +633,29 @@ defmodule LevantarVuelo.Web.RouterTest do
       assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_disponible"
     end
 
+    test "GET /vuelos/:id responde 503, y no 404, si el vuelo está activo pero no responde" do
+      vuelo_id = "VUELO-GET-CAIDO-#{System.unique_integer([:positive])}"
+      test_pid = self()
+
+      # Réplica registrada en :pg que falla al recibir la consulta
+      spawn(fn ->
+        :pg.join(:pg, {:vuelo, vuelo_id}, self())
+        send(test_pid, :actor_registrado)
+
+        receive do
+          {:"$gen_call", _from, _mensaje} -> exit(:falla_simulada)
+        end
+      end)
+
+      assert_receive :actor_registrado, 1000
+
+      conn = conn(:get, "/vuelos/#{vuelo_id}") |> Router.call(@opts)
+
+      assert conn.status == 503
+      assert get_resp_header(conn, "retry-after") == ["1"]
+      assert Jason.decode!(conn.resp_body)["error"] == "vuelo_no_disponible"
+    end
+
     test "Two-Step Fallback en POST /reservas responde 410 Gone si el vuelo ya cerró y está en histórico",
          %{vuelo_id: vuelo_id} do
       # Comprar ambos asientos para agotar el vuelo
