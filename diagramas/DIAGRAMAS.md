@@ -182,9 +182,9 @@ sequenceDiagram
     participant R2 as Nodo 2: Réplica (seguidora)
     participant Hist3 as Nodo 3: VuelosHistoricos
 
-    Cliente->>Router3: POST /reservas (vuelo_id, asientos)
-    Router3->>VueloMod3: comprar(vuelo_id, asientos, key)
-    VueloMod3->>VueloMod3: metadata (compra_id, timestamp) y clave = key || compra_id
+    Cliente->>Router3: POST /reservas (vuelo_id, usuario_id, asientos, idempotency_key)
+    Router3->>VueloMod3: comprar(vuelo_id, usuario_id, asientos, key)
+    VueloMod3->>VueloMod3: exige key (400 si falta)<br>compra_id = key, timestamp
     VueloMod3->>PG: get_members({:vuelo, vuelo_id})
 
     alt Hot Path: el vuelo tiene réplicas vivas
@@ -447,14 +447,16 @@ graph TD
 
     Client -->|"HTTP / SSE"| Ingress
     Ingress -->|"Balanceo L7"| SvcHTTP
-    SvcHTTP -->|"Tráfico a Pods Ready"| Pod1 & Pod2 & Pod3 & Pod4 & Pod5
+    SvcHTTP -->|"Tráfico a Pods Ready"| Mesh_BEAM
     
-    SvcDNS -.->|"Descubrimiento DNS (libcluster cada 1s)"| Pod1 & Pod2 & Pod3 & Pod4 & Pod5
+    SvcDNS -.->|"Descubrimiento DNS (libcluster cada 1s)"| Mesh_BEAM
     
-    Metrics -.->|"Recolecta cgroups CPU/RAM"| Pod1 & Pod2 & Pod3 & Pod4 & Pod5
+    Metrics -.->|"Recolecta cgroups CPU/RAM"| Mesh_BEAM
     HPA -->|"Lee % CPU"| Metrics
     HPA ==>|"Scale-Up (3 -> 5)<br>Scale-Down (5 -> 3)"| Mesh_BEAM
 ```
+
+Imagen exportada: [`arquitectura-k8s.png`](arquitectura-k8s.png)
 
 ---
 
@@ -485,7 +487,7 @@ sequenceDiagram
     P5->>P1: libcluster DNS connect + Handshake Anti-Entropy ETS
     HPA->>P5: GET /health/ready
     P5-->>HPA: 200 OK (nodos_conectados >= 2)
-    Note over HPA, P5: Pod 5 entra al Service y aloja réplicas de vuelos nuevos (ej. {P5, 3} de VUE-1)
+    Note over HPA, P5: Pod 5 entra al Service y aloja<br>réplicas nuevas (ej. {P5, 3} de VUE-1)
 
     Note over HPA, P3: FASE B — Scale-Down cuando baja la carga (5 -> 3 Pods)
     HPA->>P5: SIGTERM (Terminating Pod 5)
@@ -501,4 +503,6 @@ sequenceDiagram
     Note over P3: Aplica el log en Vuelo.Core y sale de recovering (recovering = false)
     Note over P1, P3: VUE-1 vuelve a tener 3/3 réplicas activas en 3 Pods distintos (P1, P2, P3)
 ```
+
+Imagen exportada: [`secuencia-hpa-raft.png`](secuencia-hpa-raft.png)
 
