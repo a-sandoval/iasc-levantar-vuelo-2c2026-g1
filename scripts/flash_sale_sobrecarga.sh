@@ -3,8 +3,7 @@
 #
 # Hoy falla. Kubernetes mata por memoria (OOMKilled) Pods con réplicas del vuelo y el vuelo queda
 # trabado sin líder: la réplica con las compras se postula sin parar y la recreada, en recovering,
-# no vota (caso 2 de docs/discusiones-pendientes.md). Cuando se arregle, esta prueba tiene que
-# pasar igual que flash_sale.sh.
+# no vota. Cuando se arregle, esta prueba tiene que pasar igual que flash_sale.sh.
 #
 # Uso: ./scripts/flash_sale_sobrecarga.sh [--sin-limpiar]
 #
@@ -105,8 +104,7 @@ if [ $codigo -eq 0 ] && [ -z "$OOM" ]; then
 elif [ $TRABADO -eq 1 ]; then
   echo "❌ Se reprodujo la falla: el vuelo quedó sin líder después de $CONFIRMADAS compras confirmadas al cliente."
   if echo "$REPLICAS" | grep -q 'recovering'; then
-    echo "   Ninguna réplica puede ganar la elección: la recreada está en recovering y no vota"
-    echo "   (caso 2 de docs/discusiones-pendientes.md)."
+    echo "   Ninguna réplica puede ganar la elección: la recreada está en recovering y no vota."
   else
     echo "   Murieron dos de sus tres réplicas y la que queda no alcanza para elegir líder."
   fi
@@ -119,8 +117,7 @@ elif [ $TRABADO -eq 1 ]; then
   codigo=1
 elif [ -n "$OOM" ]; then
   echo "⚠️  Murieron Pods por falta de memoria, pero el vuelo no quedó trabado: alcanzó a agotarse o"
-  echo "   conservó líder. Si los Pods mueren en plena venta, el vuelo puede quedar trabado sin líder"
-  echo "   (caso 2 de docs/discusiones-pendientes.md)."
+  echo "   conservó líder. Si los Pods mueren en plena venta, el vuelo puede quedar trabado sin líder."
   if [ $codigo -ne 0 ]; then
     echo "   Además fallaron umbrales de k6: buscá arriba los marcados con ✗."
   fi
