@@ -48,6 +48,8 @@ const cambios_de_asiento = new Counter('cambios_de_asiento');
 const reintentos_rate_limit = new Counter('reintentos_rate_limit');
 // 503 de la aplicación: el vuelo no tuvo líder que respondiera a tiempo
 const reintentos_sin_lider = new Counter('reintentos_sin_lider');
+// 503 de la aplicación: el nodo ya tenía demasiadas compras del vuelo esperando a la líder
+const reintentos_saturado = new Counter('reintentos_saturado');
 const reintentos_red = new Counter('reintentos_red');
 // Verificación final contra el estado del vuelo en el servidor
 const verificaciones_fallidas = new Counter('verificaciones_fallidas');
@@ -174,6 +176,8 @@ export default function (data) {
       reintentos_rate_limit.add(1);
     } else if (res.status === 503 && error === 'vuelo_no_disponible') {
       reintentos_sin_lider.add(1);
+    } else if (res.status === 503 && error === 'vuelo_saturado') {
+      reintentos_saturado.add(1);
     } else if (res.status === 0 || res.status >= 500) {
       // Incluye un 503 sin JSON: NGINX no encontró un Pod que respondiera
       reintentos_red.add(1);

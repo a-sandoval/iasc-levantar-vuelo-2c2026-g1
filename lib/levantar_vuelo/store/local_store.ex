@@ -13,6 +13,7 @@ defmodule LevantarVuelo.Store.LocalStore do
   @tab_alertas :suscripciones_alertas
   @tab_recibidas :notificaciones_recibidas
   @tab_leidas :notificaciones_leidas
+  @tab_compras_en_curso :compras_en_curso
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -53,6 +54,15 @@ defmodule LevantarVuelo.Store.LocalStore do
       :public,
       :set,
       read_concurrency: true,
+      write_concurrency: true
+    ])
+
+    # 5. :compras_en_curso (set) - Compras de cada vuelo que este nodo tiene esperando a la
+    # líder (control de admisión de LevantarVuelo.Vuelo). Solo local: cada nodo cuenta las suyas.
+    :ets.new(@tab_compras_en_curso, [
+      :named_table,
+      :public,
+      :set,
       write_concurrency: true
     ])
 

@@ -332,6 +332,32 @@ defmodule LevantarVuelo.VueloTest do
                Vuelo.comprar(vuelo_id, "usr_4", "pasillo", "k-4")
     end
 
+    test "comprar/4 rechaza con :vuelo_saturado si el nodo ya tiene el tope de compras en curso" do
+      {:ok, %{id: vuelo_id}} =
+        Vuelo.publicar(%{
+          "aerolinea" => "AR",
+          "numero_vuelo" => "SAT-#{System.unique_integer([:positive])}",
+          "origen" => "EZE",
+          "destino" => "MAD",
+          "tipo_avion" => "Airbus 320",
+          "fecha_hora" => "2026-11-15T14:30",
+          "tiempo_oferta_ms" => 120_000,
+          "asientos" => %{"ventana" => 2, "pasillo" => 0, "entre_asientos" => 0}
+        })
+
+      # Con tope 0 no entra ninguna: se rechaza sin llegar a la líder y sin dejar el contador ocupado
+      Application.put_env(:levantar_vuelo, :compras_en_curso_por_vuelo, 0)
+      on_exit(fn -> Application.delete_env(:levantar_vuelo, :compras_en_curso_por_vuelo) end)
+
+      assert {:error, :vuelo_saturado} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-sat")
+      assert :ets.lookup(:compras_en_curso, vuelo_id) == []
+
+      # Con lugar, la misma compra (misma clave) entra y libera su lugar al terminar
+      Application.put_env(:levantar_vuelo, :compras_en_curso_por_vuelo, 1)
+      assert {:ok, %{id: "k-sat"}} = Vuelo.comprar(vuelo_id, "ana", "ventana", "k-sat")
+      assert :ets.lookup(:compras_en_curso, vuelo_id) == []
+    end
+
     test "comprar/4 con varios asientos es atómico e idempotente" do
       vuelo_id = "VUE-MULTI-#{System.unique_integer([:positive])}"
 

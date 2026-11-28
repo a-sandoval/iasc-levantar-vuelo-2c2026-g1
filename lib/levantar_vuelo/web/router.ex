@@ -230,6 +230,15 @@ defmodule LevantarVuelo.Web.Router do
           mensaje: "El vuelo no pudo responder; reintentar con la misma idempotency_key"
         })
 
+      {:error, :vuelo_saturado} ->
+        conn
+        |> put_resp_header("retry-after", "1")
+        |> json_response(503, %{
+          error: "vuelo_saturado",
+          mensaje:
+            "El vuelo tiene demasiadas compras en curso; reintentar en unos instantes con la misma idempotency_key"
+        })
+
       {:error, :vuelo_agotado} ->
         json_response(conn, 409, %{
           error: "vuelo_agotado",

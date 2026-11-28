@@ -47,8 +47,16 @@ defmodule LevantarVuelo.Vuelo do
     election_min_ms: 150,
     election_max_ms: 300,
     election_short_ms: 10,
-    publicar_timeout_ms: 1_000
+    publicar_timeout_ms: 1_000,
+    # Máximo de entradas por AppendEntries (ver "Control de flujo" en LevantarVuelo.Raft)
+    max_entradas_append: 64
   ]
+
+  # Compras de un mismo vuelo que este nodo deja esperando a la líder al mismo tiempo. El
+  # excedente se rechaza enseguida con {:error, :vuelo_saturado} (503 + Retry-After). Con N nodos,
+  # la líder tiene como máximo N × este valor pedidos de compra en su buzón.
+  @compras_en_curso_por_vuelo 32
+  @tab_compras_en_curso :compras_en_curso
 
   @doc false
   def raft_config(clave) do
@@ -250,8 +258,11 @@ defmodule LevantarVuelo.Vuelo do
 
     resultado =
       case donde_esta(vuelo_id) do
-        {:ok, pid} -> pedir_compra(pid, pedido, @reintentos_compra)
-        :error -> {:error, :no_activo}
+        {:ok, pid} ->
+          con_lugar_en_la_fila(vuelo_id, fn -> pedir_compra(pid, pedido, @reintentos_compra) end)
+
+        :error ->
+          {:error, :no_activo}
       end
 
     case resultado do
@@ -511,7 +522,8 @@ defmodule LevantarVuelo.Vuelo do
         individual? = is_nil(attrs[:peers])
         peers = attrs[:peers] || [replica]
 
-        {raft, efectos} = Raft.new(replica, peers)
+        {raft, efectos} =
+          Raft.new(replica, peers, max_entries: raft_config(:max_entradas_append))
 
         :pg.join(:pg, :vuelos_activos, self())
         :pg.join(:pg, {:vuelo, core.id}, self())
@@ -1028,6 +1040,37 @@ defmodule LevantarVuelo.Vuelo do
       resultado ->
         resultado
     end
+  end
+
+  # Control de admisión (backpressure): ocupa un lugar de los que este nodo tiene para el vuelo
+  # mientras corre `fun`, que incluye esperar a la líder y los reintentos si no hay líder. Sin
+  # lugar, rechaza enseguida: así el buzón de la líder no crece sin límite y sus mensajes de Raft
+  # (respuestas de las seguidoras, heartbeat) no esperan detrás de miles de compras.
+  # No es parte de Raft: decide qué propuestas llegan a la líder, no cómo se replican.
+  defp con_lugar_en_la_fila(vuelo_id, fun) do
+    limite =
+      Application.get_env(
+        :levantar_vuelo,
+        :compras_en_curso_por_vuelo,
+        @compras_en_curso_por_vuelo
+      )
+
+    if :ets.update_counter(@tab_compras_en_curso, vuelo_id, {2, 1}, {vuelo_id, 0}) > limite do
+      liberar_lugar(vuelo_id)
+      {:error, :vuelo_saturado}
+    else
+      try do
+        fun.()
+      after
+        liberar_lugar(vuelo_id)
+      end
+    end
+  end
+
+  defp liberar_lugar(vuelo_id) do
+    :ets.update_counter(@tab_compras_en_curso, vuelo_id, {2, -1})
+    # Borra el contador solo si quedó en 0: si otro proceso lo incrementó, no coincide y queda
+    :ets.delete_object(@tab_compras_en_curso, {vuelo_id, 0})
   end
 
   defp reintentar_compra(_destino, _pedido, restantes) when restantes <= 0,
