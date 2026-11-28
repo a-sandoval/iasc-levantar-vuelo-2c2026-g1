@@ -47,9 +47,7 @@ defmodule LevantarVuelo.Vuelo do
     election_min_ms: 150,
     election_max_ms: 300,
     election_short_ms: 10,
-    publicar_timeout_ms: 1_000,
-    # Máximo de entradas por AppendEntries (ver "Control de flujo" en LevantarVuelo.Raft)
-    max_entradas_append: 64
+    publicar_timeout_ms: 1_000
   ]
 
   @doc false
@@ -524,8 +522,7 @@ defmodule LevantarVuelo.Vuelo do
         individual? = is_nil(attrs[:peers])
         peers = attrs[:peers] || [replica]
 
-        {raft, efectos} =
-          Raft.new(replica, peers, max_entries: raft_config(:max_entradas_append))
+        {raft, efectos} = Raft.new(replica, peers)
 
         :pg.join(:pg, :vuelos_activos, self())
         :pg.join(:pg, {:vuelo, core.id}, self())

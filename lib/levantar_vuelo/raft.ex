@@ -36,25 +36,6 @@ defmodule LevantarVuelo.Raft do
     * `handle_arranque_inicial/2`, que se invoca únicamente al publicar el vuelo, cuando la
       réplica es nueva de verdad.
     * Un `AppendEntries` de una líder (término 1 o más) que la deja al día hasta lo confirmado.
-
-  ## Control de flujo de `AppendEntries`
-
-  El paper (figura 2) define qué lleva un `AppendEntries` (las entradas desde `nextIndex`) y que
-  la líder lo reintenta hasta que la seguidora responde. No obliga a mandar uno por cada
-  propuesta ni a mandar todo lo pendiente en cada mensaje. Esta implementación:
-
-    * Tiene como máximo un `AppendEntries` sin respuesta por seguidora (`inflight`). Una propuesta
-      que llega mientras una seguidora no respondió no le manda nada: la entrada sale en el
-      próximo mensaje, junto con las que se acumulen (batching, §10.2 de la tesis de Ongaro).
-    * Manda como máximo `max_entries` entradas por mensaje (por defecto 64). Al recibir la
-      respuesta, si la seguidora sigue atrasada, le manda el tramo siguiente.
-    * El heartbeat manda siempre, aunque haya un mensaje sin respuesta: es el reintento si un
-      mensaje se perdió.
-
-  Es lo mismo que hacen implementaciones de producción: `MaxInflightMsgs` y `MaxSizePerMsg` en
-  etcd/raft, `MaxAppendEntries` (64) en hashicorp/raft. La seguridad de Raft no cambia: depende
-  solo de la verificación de `prev_log_index`/`prev_log_term` en la seguidora y de la regla de
-  confirmación por mayoría, que siguen iguales.
   """
 
   defmodule LogEntry do
@@ -80,11 +61,7 @@ defmodule LevantarVuelo.Raft do
             commit_index: 0,
             last_applied: 0,
             next_index: %{},
-            match_index: %{},
-            # Seguidoras con un AppendEntries sin respuesta (solo en la líder)
-            inflight: MapSet.new(),
-            # Máximo de entradas por AppendEntries
-            max_entries: 64
+            match_index: %{}
 
   @type peer :: term()
   @type efecto ::
@@ -105,18 +82,15 @@ defmodule LevantarVuelo.Raft do
   @doc """
   Crea el estado de la réplica `me` dentro del grupo `peers`.
 
-  Nace como seguidora, en el término 0 y en `recovering`. Opciones:
-
-    * `max_entries`: máximo de entradas por `AppendEntries` (por defecto 64).
-    * `recovering: false`: solo para tests.
+  Nace como seguidora, en el término 0 y en `recovering`. La opción `recovering: false`
+  existe para tests.
   """
   @spec new(peer(), [peer()], keyword()) :: {t(), [efecto()]}
   def new(me, peers, opts \\ []) do
     raft = %__MODULE__{
       me: me,
       peers: Enum.uniq([me | peers]),
-      recovering: Keyword.get(opts, :recovering, true),
-      max_entries: Keyword.get(opts, :max_entries, 64)
+      recovering: Keyword.get(opts, :recovering, true)
     }
 
     {raft, [:reset_election_timer]}
@@ -158,8 +132,7 @@ defmodule LevantarVuelo.Raft do
       | role: :follower,
         leader_id: leader_id,
         votes_received: MapSet.new(),
-        active_peers: MapSet.new(),
-        inflight: MapSet.new()
+        active_peers: MapSet.new()
     }
 
     efectos =
@@ -223,17 +196,16 @@ defmodule LevantarVuelo.Raft do
         leader_id: raft.me,
         votes_received: MapSet.new(),
         active_peers: MapSet.new(),
-        inflight: MapSet.new(),
         next_index: Map.new(otros, &{&1, siguiente}),
         match_index: Map.new(otros, &{&1, 0})
     }
 
     raft = append(raft, :no_op)
     {raft, confirmadas} = advance_commit_index(raft)
-    {raft, envios} = send_append_entries(raft, otros)
 
     {raft,
-     [:became_leader, :start_heartbeat_timer, :reset_election_timer] ++ confirmadas ++ envios}
+     [:became_leader, :start_heartbeat_timer, :reset_election_timer] ++
+       confirmadas ++ broadcast_append_entries(raft)}
   end
 
   # ============================================================================
@@ -259,14 +231,12 @@ defmodule LevantarVuelo.Raft do
   def handle_election_timeout(%__MODULE__{} = raft), do: become_candidate(raft)
 
   @doc """
-  Venció el timer de heartbeat: la líder les manda `AppendEntries` a todas, aunque tengan uno
-  sin respuesta (si se perdió, este es el reintento). A una seguidora atrasada le manda, en el
-  mismo mensaje, hasta `max_entries` de las entradas que le faltan.
+  Venció el timer de heartbeat: la líder les manda `AppendEntries` a todas. A una seguidora
+  atrasada le manda, en el mismo mensaje, las entradas que le faltan.
   """
   @spec handle_heartbeat_timeout(t()) :: {t(), [efecto()]}
   def handle_heartbeat_timeout(%__MODULE__{role: :leader} = raft) do
-    {raft, envios} = send_append_entries(raft, others(raft))
-    {raft, [:start_heartbeat_timer | envios]}
+    {raft, [:start_heartbeat_timer | broadcast_append_entries(raft)]}
   end
 
   def handle_heartbeat_timeout(%__MODULE__{} = raft), do: {raft, []}
@@ -276,8 +246,7 @@ defmodule LevantarVuelo.Raft do
   # ============================================================================
 
   @doc """
-  Anota un comando nuevo en el log de la líder y lo manda a las seguidoras que no tienen un
-  `AppendEntries` sin respuesta. Las demás lo reciben cuando respondan (o en el heartbeat).
+  Anota un comando nuevo en el log de la líder y lo manda a las seguidoras.
 
   Devuelve el índice de la entrada, para que quien propuso pueda esperar su confirmación.
   Si la réplica no es líder, devuelve a quién cree que es la líder (o `nil`).
@@ -288,9 +257,7 @@ defmodule LevantarVuelo.Raft do
     raft = append(raft, command)
     indice = last_log_index(raft)
     {raft, confirmadas} = advance_commit_index(raft)
-    libres = Enum.reject(others(raft), &MapSet.member?(raft.inflight, &1))
-    {raft, envios} = send_append_entries(raft, libres)
-    {:ok, indice, raft, confirmadas ++ envios}
+    {:ok, indice, raft, confirmadas ++ broadcast_append_entries(raft)}
   end
 
   def propose(%__MODULE__{} = raft, _command), do: {:error, {:not_leader, raft.leader_id}}
@@ -411,9 +378,8 @@ defmodule LevantarVuelo.Raft do
   @doc """
   Respuesta de una seguidora a un `AppendEntries`.
 
-  La seguidora ya no tiene un mensaje sin respuesta. Si fue exitosa, la líder registra hasta
-  dónde la tiene, avanza lo confirmado y, si todavía le faltan entradas, le manda el tramo
-  siguiente. Si no, retrocede su `next_index` para esa seguidora y le reenvía desde ahí.
+  Si fue exitosa, la líder registra hasta dónde la tiene y avanza lo confirmado. Si no, retrocede
+  su `next_index` para esa seguidora y le reenvía desde ahí.
   """
   @spec handle_append_entries_reply(t(), map()) :: {t(), [efecto()]}
   def handle_append_entries_reply(%__MODULE__{} = raft, rpc) do
@@ -421,12 +387,7 @@ defmodule LevantarVuelo.Raft do
 
     if raft.role == :leader and rpc.term == raft.current_term do
       peer = rpc.from
-
-      raft = %{
-        raft
-        | active_peers: MapSet.put(raft.active_peers, peer),
-          inflight: MapSet.delete(raft.inflight, peer)
-      }
+      raft = %{raft | active_peers: MapSet.put(raft.active_peers, peer)}
 
       if rpc.success do
         match = max(Map.get(raft.match_index, peer, 0), rpc.match_index)
@@ -438,16 +399,12 @@ defmodule LevantarVuelo.Raft do
         }
 
         {raft, confirmadas} = advance_commit_index(raft)
-
-        atrasada = if match < last_log_index(raft), do: [peer], else: []
-        {raft, envios} = send_append_entries(raft, atrasada)
-        {raft, efectos ++ confirmadas ++ envios}
+        {raft, efectos ++ confirmadas}
       else
         actual = Map.get(raft.next_index, peer, last_log_index(raft) + 1)
         siguiente = max(1, min(actual - 1, rpc.last_log_index + 1))
         raft = %{raft | next_index: Map.put(raft.next_index, peer, siguiente)}
-        {raft, envios} = send_append_entries(raft, [peer])
-        {raft, efectos ++ envios}
+        {raft, efectos ++ [{:cast, peer, build_append_entries(raft, peer)}]}
       end
     else
       {raft, efectos}
@@ -467,7 +424,7 @@ defmodule LevantarVuelo.Raft do
           match_index: Map.put(raft.match_index, peer, 0)
       }
 
-      send_append_entries(raft, [peer])
+      {raft, [{:cast, peer, build_append_entries(raft, peer)}]}
     else
       {raft, []}
     end
@@ -496,8 +453,9 @@ defmodule LevantarVuelo.Raft do
   def last_log_term(%__MODULE__{log: log} = raft), do: term_at(log, last_log_index(raft))
 
   @doc """
-  Arma el `AppendEntries` para `peer`: hasta `max_entries` entradas desde su `next_index`, con el
-  índice y término de la entrada anterior para que la seguidora verifique que su log coincide.
+  Arma el `AppendEntries` para `peer`: las entradas desde su `next_index` hasta el final del
+  log, con el índice y término de la entrada anterior para que la seguidora verifique que su
+  log coincide.
   """
   @spec build_append_entries(t(), peer()) :: map()
   def build_append_entries(%__MODULE__{} = raft, peer) do
@@ -510,7 +468,7 @@ defmodule LevantarVuelo.Raft do
       leader_id: raft.me,
       prev_log_index: previo,
       prev_log_term: term_at(raft.log, previo),
-      entries: Enum.slice(raft.log, previo, raft.max_entries),
+      entries: Enum.drop(raft.log, previo),
       leader_commit: raft.commit_index
     }
   end
@@ -593,10 +551,8 @@ defmodule LevantarVuelo.Raft do
     %{raft | log: raft.log ++ [entrada]}
   end
 
-  # Manda un AppendEntries a cada peer y lo marca como sin respuesta
-  defp send_append_entries(raft, peers) do
-    envios = Enum.map(peers, &{:cast, &1, build_append_entries(raft, &1)})
-    {%{raft | inflight: Enum.into(peers, raft.inflight)}, envios}
+  defp broadcast_append_entries(raft) do
+    Enum.map(others(raft), &{:cast, &1, build_append_entries(raft, &1)})
   end
 
   defp term_at(_log, 0), do: 0
