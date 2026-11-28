@@ -39,7 +39,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"usuario_id\": \"postman_user\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"fecha_inicio\": \"2026-11-01\",\n  \"fecha_fin\": \"2026-11-30\"\n}",
+          "raw": "{\n  \"usuario_id\": \"postman_user\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"fecha_inicio\": \"2026-12-01\",\n  \"fecha_fin\": \"2026-12-31\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -107,7 +107,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"1234\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"1234\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-12-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 1,\n    \"pasillo\": 1,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -412,7 +412,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"2345\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-11-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"2345\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Boeing 737\",\n  \"fecha_hora\": \"2026-12-15T14:30\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 0\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -548,7 +548,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"5678\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Airbus 320\",\n  \"fecha_hora\": \"2026-11-20T09:15\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
+          "raw": "{\n  \"aerolinea\": \"AR\",\n  \"numero_vuelo\": \"5678\",\n  \"origen\": \"EZE\",\n  \"destino\": \"MAD\",\n  \"tipo_avion\": \"Airbus 320\",\n  \"fecha_hora\": \"2026-12-20T09:15\",\n  \"asientos\": {\n    \"ventana\": 2,\n    \"pasillo\": 2,\n    \"entre_asientos\": 1\n  },\n  \"tiempo_oferta_ms\": 120000\n}",
           "options": {
             "raw": {
               "language": "json"
