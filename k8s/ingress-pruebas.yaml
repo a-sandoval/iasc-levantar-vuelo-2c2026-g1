@@ -1,0 +1,29 @@
+# Ingress solo para pruebas de carga: mismo NGINX y mismo balanceo hacia los Pods que
+# ingress.yaml, pero sin rate limit. Atiende únicamente el host pruebas.localhost; el resto del
+# tráfico sigue entrando por ingress.yaml, con su límite.
+#
+# El rate limit es por IP, y una prueba como k6_flash_sale.js manda miles de pedidos desde una
+# sola máquina: con el límite, NGINX rechaza casi todo y la prueba mide el Ingress, no el sistema.
+#
+# up.sh no lo aplica. Se usa así:
+#   kubectl apply -f k8s/ingress-pruebas.yaml
+#   BASE_URL=http://pruebas.localhost:8080 k6 run scripts/k6_flash_sale.js
+#   kubectl delete -f k8s/ingress-pruebas.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: levantar-vuelo-ingress-pruebas
+  namespace: levantar-vuelo
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: pruebas.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: levantar-vuelo
+                port:
+                  number: 4000
