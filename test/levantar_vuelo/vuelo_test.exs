@@ -843,6 +843,25 @@ defmodule LevantarVuelo.VueloTest do
 
   defp lider(vuelo_id), do: Enum.find(replicas(vuelo_id), &(rol(&1) == :leader))
 
+  # Un cliente que reintenta con la misma clave mientras el sistema no tenga una respuesta
+  # definitiva, como pide la API ante un 503. El primer intento va directo a `destino`; los
+  # siguientes, por la API pública, que busca la réplica en :pg.
+  defp comprar_hasta_resolver(destino, vuelo_id, usuario, clave, intentos \\ 50) do
+    resultado =
+      if destino,
+        do: Vuelo.reservar(destino, usuario, "ventana", clave),
+        else: Vuelo.comprar(vuelo_id, usuario, "ventana", clave)
+
+    case resultado do
+      {:error, motivo} when motivo in [:no_disponible, :no_activo] and intentos > 0 ->
+        Process.sleep(20)
+        comprar_hasta_resolver(nil, vuelo_id, usuario, clave, intentos - 1)
+
+      otro ->
+        otro
+    end
+  end
+
   # Reintenta `condicion` hasta que devuelva algo truthy o se agoten los intentos
   defp esperar(condicion, intentos \\ 100) do
     case condicion.() do
@@ -1003,6 +1022,88 @@ defmodule LevantarVuelo.VueloTest do
       assert {:ok, :memoria_activa, estado} = Vuelo.obtener(vuelo_id)
       assert estado.disponibles.ventana == 1
       assert Map.keys(estado.compras) |> Enum.sort() == ["k-antes", "k-despues"]
+    end
+
+    test "compras concurrentes mientras se cae la líder: ni sobreventa ni compras perdidas" do
+      asientos = 10
+      compradores = 30
+      vuelo_id = "VUE-RAFT-FAILOVER-#{System.unique_integer([:positive])}"
+      {:ok, %{id: vuelo_id}} = Vuelo.publicar(params_vuelo(vuelo_id, %{"ventana" => asientos}))
+
+      # Dos compras confirmadas antes de la caída
+      {:ok, _} = Vuelo.comprar(vuelo_id, "previa_1", "ventana", "k-previa-1")
+      {:ok, _} = Vuelo.comprar(vuelo_id, "previa_2", "ventana", "k-previa-2")
+
+      lider_vieja = lider(vuelo_id)
+      seguidoras = replicas(vuelo_id) -- [lider_vieja]
+
+      # Con las seguidoras suspendidas la líder no junta mayoría: las compras quedan anotadas en
+      # su log sin confirmar, con los compradores esperando respuesta. Los AppendEntries quedan
+      # en el buzón de las seguidoras y se procesan al reanudarlas, así que la líder nueva puede
+      # confirmar entradas que la vieja propuso y nunca respondió.
+      Enum.each(seguidoras, &:sys.suspend/1)
+
+      tareas =
+        for n <- 1..compradores do
+          usuario = "usuario_#{n}"
+          clave = "k-failover-#{n}"
+
+          Task.async(fn ->
+            {clave, usuario, comprar_hasta_resolver(lider_vieja, vuelo_id, usuario, clave)}
+          end)
+        end
+
+      # La caída ocurre con compras en vuelo, no antes ni después de todas
+      esperar(fn -> map_size(:sys.get_state(lider_vieja).pendientes) >= 5 end)
+      Process.exit(lider_vieja, :kill)
+      Enum.each(seguidoras, &:sys.resume/1)
+
+      resultados = Task.await_many(tareas, 30_000)
+
+      confirmadas =
+        for {clave, usuario, {:ok, compra}} <- resultados, do: {clave, usuario, compra}
+
+      rechazos =
+        for {_clave, _usuario, resultado} <- resultados,
+            not match?({:ok, _}, resultado),
+            do: resultado
+
+      # Toda respuesta es definitiva: una compra o un rechazo porque no quedó cupo
+      assert Enum.all?(rechazos, fn
+               {:error, :sin_cupo_del_tipo, _disponibles} -> true
+               {:error, :vuelo_agotado} -> true
+               {:error, :vuelo_finalizado, :agotado} -> true
+               _otro -> false
+             end),
+             "respuestas no definitivas o inesperadas: #{inspect(Enum.uniq(rechazos))}"
+
+      # Hay más compradores que asientos: se venden exactamente los que quedaban
+      assert length(confirmadas) == asientos - 2
+
+      # Cada compra confirmada es del usuario que la pidió y tiene un asiento
+      for {clave, usuario, compra} <- confirmadas do
+        assert compra.id == clave
+        assert compra.usuario_id == usuario
+        assert compra.asientos == %{ventana: 1}
+      end
+
+      # El vuelo cerró agotado y su registro tiene exactamente las compras confirmadas a algún
+      # cliente: ninguna confirmada se perdió y no hay ventas que nadie recibió
+      historico =
+        esperar(fn ->
+          case VuelosHistoricos.obtener(vuelo_id) do
+            {:ok, historico} -> historico
+            :error -> nil
+          end
+        end)
+
+      assert historico.estado == :agotado
+      assert historico.disponibles.ventana == 0
+
+      claves_esperadas =
+        Enum.sort(["k-previa-1", "k-previa-2" | for({clave, _, _} <- confirmadas, do: clave)])
+
+      assert historico.compras |> Map.keys() |> Enum.sort() == claves_esperadas
     end
 
     test "una réplica reiniciada nace en recovering y se pone al día con la líder" do
