@@ -224,7 +224,44 @@ Si mientras tanto hay una elección en curso (la seguidora no conoce líder, o l
 
 ---
 
-## 5. Diagrama de Secuencia: Anti-Entropy Gossip (Handshake en Startup y Push-Pull)
+## 5. Diagrama de Secuencia: Cierre de Oferta por Expiración
+
+Muestra cómo se cierra un vuelo cuando vence su oferta: el timer vive solo en la líder, el cierre entra al log como un comando más y cada réplica, al aplicarlo, guarda el histórico, emite el evento y termina.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant L as Líder (Vuelo)
+    participant S as Seguidoras (x2)
+    participant H as VuelosHistoricos (ETS + Reconciler)
+    participant D as SseDispatcher (cada nodo)
+    participant U as Usuarios con alerta (SSE)
+
+    Note over L: Al asumir: restante = vence_en - ahora<br/>Process.send_after(:expiracion, restante)<br/>(si ya pasó, propone :expirar enseguida)
+    L->>L: dispara {:timer, :expiracion}
+    L->>L: Raft.propose({:expirar, cerrado_en})
+    L->>S: AppendEntries [{:expirar, cerrado_en}]
+    S-->>L: ok (mayoría)
+    L->>L: commit → aplica en Core: estado expirado
+    L->>H: guarda histórico (LWW por versión) + delta a otros nodos
+    L->>D: :pg :cluster_eventos {:vuelo_expirado, ...}
+    D->>U: notificación de cierre (id determinista, sin duplicados)
+    L->>S: último AppendEntries (leader_commit)
+    L->>L: termina (:normal, no se reinicia)
+    S->>S: aplican el cierre → histórico + evento (deduplicado) → terminan
+    Note over S: Una réplica aislada termina al recibir el histórico<br/>por replicación o al vencer su timer y encontrarlo
+```
+
+Imagen exportada: [`secuencia-expiracion.png`](secuencia-expiracion.png)
+
+**Aclaraciones:**
+
+- **Solo la líder tiene el timer.** El cierre entra como un comando más del log (`{:expirar, cerrado_en}`), así que las 3 réplicas cierran en el mismo punto del log y con el mismo `cerrado_en`. Ninguna seguidora decide el cierre por su cuenta.
+- **El cierre por agotamiento sigue el mismo flujo desde "aplica en Core".** La diferencia es que no lo dispara el timer, sino la compra que deja el cupo en 0 (ver el `opt` del [diagrama 4](#4-diagrama-de-secuencia-compra-con-raft-y-two-step-fallback-hot-path)), y el evento es `{:vuelo_agotado, ...}`.
+
+---
+
+## 6. Diagrama de Secuencia: Anti-Entropy Gossip (Handshake en Startup y Push-Pull)
 
 Muestra cómo el `nodo3` se recupera tras una caída (`docker stop` $\rightarrow$ `docker start`):
 1. `:pg.monitor` detecta la unión del proceso `Reconciler` en `nodo3` y dispara un **handshake reactivo de snapshots inmediato**.
@@ -263,7 +300,7 @@ Imagen exportada: [`secuencia-anti-entropy.png`](secuencia-anti-entropy.png)
 
 ---
 
-## 6. Diagrama de Secuencia: Migración de Sesión SSE entre Nodos (2P-Set Tombstone)
+## 7. Diagrama de Secuencia: Migración de Sesión SSE entre Nodos (2P-Set Tombstone)
 
 Demuestra cómo se resuelve la migración de un usuario entre nodos sin entrega duplicada:
 1. `pedro` recibe su notificación pendiente en el `Nodo 3` (PULL).
@@ -308,7 +345,7 @@ Imagen exportada: [`secuencia-migracion-sse.png`](secuencia-migracion-sse.png)
 
 ---
 
-## 7. Arquitectura de la Fase 3 (Raft en Memoria / Consenso CP + Data Store AP)
+## 8. Arquitectura de la Fase 3 (Raft en Memoria / Consenso CP + Data Store AP)
 
 Vista de conjunto para la defensa: el hot path (compras de vuelos activos) usa consenso Raft propio y 100% en memoria RAM (Zero Disk), y el cold path (alertas, notificaciones e históricos) sigue en el almacén AP de la Fase 2. El núcleo puro (`Core`) es la máquina de estados que replican las réplicas.
 
@@ -356,7 +393,7 @@ Imagen exportada: [`arquitectura-fase3.png`](arquitectura-fase3.png)
 
 ---
 
-## 8. Diagrama de Estados: Ciclo de Vida de una Réplica
+## 9. Diagrama de Estados: Ciclo de Vida de una Réplica
 
 Roles de Raft y el estado `recovering`. Solo las réplicas creadas al publicar reciben `:arranque_inicial`; una réplica reiniciada por el supervisor (o recreada por la líder cuando su nodo vuelve) nace en `recovering` y no vota ni se postula hasta que una líder la pone al día.
 
@@ -380,7 +417,7 @@ Imagen exportada: [`estados-replica.png`](estados-replica.png)
 
 ---
 
-## 9. Diagrama de Secuencia: Caída del Nodo Líder y Vuelta del Nodo
+## 10. Diagrama de Secuencia: Caída del Nodo Líder y Vuelta del Nodo
 
 El escenario central de la Fase 3, probado en Docker con `docker stop nodo1` y `docker start nodo1`: el vuelo sigue vendiendo con 2 de 3 réplicas y, cuando el nodo vuelve vacío, la líder recrea su réplica, que se pone al día.
 
@@ -415,7 +452,7 @@ Imagen exportada: [`secuencia-caida-lider.png`](secuencia-caida-lider.png)
 
 ---
 
-## 10. Arquitectura de Despliegue Elástico en Kubernetes (Fase 4: HPA + Ingress + Headless DNS)
+## 11. Arquitectura de Despliegue Elástico en Kubernetes (Fase 4: HPA + Ingress + Headless DNS)
 
 Muestra la topología de la Fase 4 sobre **`kind`**. El árbol de supervisión OTP interno de cada Pod es idéntico al del Diagrama 1, agregando en la capa perimetral de Kubernetes:
 1. **NGINX Ingress Controller (`localhost:8080`):** punto de entrada único con **Rate Limiting** (`150 req/s`, ráfaga `5x`, rechazo con `429 Too Many Requests`) y soporte de streaming SSE sin buffering (`X-Accel-Buffering: no`).
@@ -460,7 +497,7 @@ Imagen exportada: [`arquitectura-k8s.png`](arquitectura-k8s.png)
 
 ---
 
-## 11. Diagrama de Secuencia: Scale-Up y Scale-Down del HPA sin Pérdida de Quórum Raft
+## 12. Diagrama de Secuencia: Scale-Up y Scale-Down del HPA sin Pérdida de Quórum Raft
 
 Explica cómo interactúa el autoescalador de Kubernetes con el protocolo Multi-Raft en dos momentos críticos:
 1. **En el Scale-Up ($3 \to 5$ Pods):** el `Pod 5` recién creado **no recibe peticiones de `k6`** hasta que `libcluster` lo une a la malla DNS y `GET /health/ready` devuelve `200 OK` (evitando errores `503` por *cold-start*).
@@ -506,40 +543,3 @@ sequenceDiagram
 
 Imagen exportada: [`secuencia-hpa-raft.png`](secuencia-hpa-raft.png)
 
-
----
-
-## 12. Diagrama de Secuencia: Cierre de Oferta por Expiración
-
-Muestra cómo se cierra un vuelo cuando vence su oferta: el timer vive solo en la líder, el cierre entra al log como un comando más y cada réplica, al aplicarlo, guarda el histórico, emite el evento y termina.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant L as Líder (Vuelo)
-    participant S as Seguidoras (x2)
-    participant H as VuelosHistoricos (ETS + Reconciler)
-    participant D as SseDispatcher (cada nodo)
-    participant U as Usuarios con alerta (SSE)
-
-    Note over L: Al asumir: restante = vence_en - ahora<br/>Process.send_after(:expiracion, restante)<br/>(si ya pasó, propone :expirar enseguida)
-    L->>L: dispara {:timer, :expiracion}
-    L->>L: Raft.propose({:expirar, cerrado_en})
-    L->>S: AppendEntries [{:expirar, cerrado_en}]
-    S-->>L: ok (mayoría)
-    L->>L: commit → aplica en Core: estado expirado
-    L->>H: guarda histórico (LWW por versión) + delta a otros nodos
-    L->>D: :pg :cluster_eventos {:vuelo_expirado, ...}
-    D->>U: notificación de cierre (id determinista, sin duplicados)
-    L->>S: último AppendEntries (leader_commit)
-    L->>L: termina (:normal, no se reinicia)
-    S->>S: aplican el cierre → histórico + evento (deduplicado) → terminan
-    Note over S: Una réplica aislada termina al recibir el histórico<br/>por replicación o al vencer su timer y encontrarlo
-```
-
-Imagen exportada: [`secuencia-expiracion.png`](secuencia-expiracion.png)
-
-**Aclaraciones:**
-
-- **Solo la líder tiene el timer.** El cierre entra como un comando más del log (`{:expirar, cerrado_en}`), así que las 3 réplicas cierran en el mismo punto del log y con el mismo `cerrado_en`. Ninguna seguidora decide el cierre por su cuenta.
-- **El cierre por agotamiento sigue el mismo flujo desde "aplica en Core".** La diferencia es que no lo dispara el timer, sino la compra que deja el cupo en 0 (ver el `opt` del [diagrama 4](#4-diagrama-de-secuencia-compra-con-raft-y-two-step-fallback-hot-path)), y el evento es `{:vuelo_agotado, ...}`.
