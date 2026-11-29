@@ -506,3 +506,40 @@ sequenceDiagram
 
 Imagen exportada: [`secuencia-hpa-raft.png`](secuencia-hpa-raft.png)
 
+
+---
+
+## 12. Diagrama de Secuencia: Cierre de Oferta por Expiración
+
+Muestra cómo se cierra un vuelo cuando vence su oferta: el timer vive solo en la líder, el cierre entra al log como un comando más y cada réplica, al aplicarlo, guarda el histórico, emite el evento y termina.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant L as Líder (Vuelo)
+    participant S as Seguidoras (x2)
+    participant H as VuelosHistoricos (ETS + Reconciler)
+    participant D as SseDispatcher (cada nodo)
+    participant U as Usuarios con alerta (SSE)
+
+    Note over L: Al asumir: restante = vence_en - ahora<br/>Process.send_after(:expiracion, restante)<br/>(si ya pasó, propone :expirar enseguida)
+    L->>L: dispara {:timer, :expiracion}
+    L->>L: Raft.propose({:expirar, cerrado_en})
+    L->>S: AppendEntries [{:expirar, cerrado_en}]
+    S-->>L: ok (mayoría)
+    L->>L: commit → aplica en Core: estado expirado
+    L->>H: guarda histórico (LWW por versión) + delta a otros nodos
+    L->>D: :pg :cluster_eventos {:vuelo_expirado, ...}
+    D->>U: notificación de cierre (id determinista, sin duplicados)
+    L->>S: último AppendEntries (leader_commit)
+    L->>L: termina (:normal, no se reinicia)
+    S->>S: aplican el cierre → histórico + evento (deduplicado) → terminan
+    Note over S: Una réplica aislada termina al recibir el histórico<br/>por replicación o al vencer su timer y encontrarlo
+```
+
+Imagen exportada: [`secuencia-expiracion.png`](secuencia-expiracion.png)
+
+**Aclaraciones:**
+
+- **Solo la líder tiene el timer.** El cierre entra como un comando más del log (`{:expirar, cerrado_en}`), así que las 3 réplicas cierran en el mismo punto del log y con el mismo `cerrado_en`. Ninguna seguidora decide el cierre por su cuenta.
+- **El cierre por agotamiento sigue el mismo flujo desde "aplica en Core".** La diferencia es que no lo dispara el timer, sino la compra que deja el cupo en 0 (ver el `opt` del [diagrama 4](#4-diagrama-de-secuencia-compra-con-raft-y-two-step-fallback-hot-path)), y el evento es `{:vuelo_agotado, ...}`.
