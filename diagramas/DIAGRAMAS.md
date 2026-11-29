@@ -235,7 +235,7 @@ sequenceDiagram
     participant S as Seguidoras (x2)
     participant H as VuelosHistoricos (ETS + Reconciler)
     participant D as SseDispatcher (cada nodo)
-    participant U as Usuarios con alerta (SSE)
+    participant U as Usuarios con alerta que aplica (SSE)
 
     Note over L: Al asumir: restante = vence_en - ahora<br/>Process.send_after(:expiracion, restante)<br/>(si ya pasó, propone :expirar enseguida)
     L->>L: dispara {:timer, :expiracion}
